@@ -17,7 +17,7 @@ bitmask-enum = "2.1.0"
 cfg-if = "1"
 bytemuck = { version = "1.12", features = ["derive"] }
 bytemuck_derive = { version = "^1.10.1" } # explicitly pin this above 1.10.1 which fixed a warning
-derive_more = "0.99.17"
+derive_more = { version = "2.1", features = ["display", "from"] }
 # encase = { version = "0.10.0", features = ["glam"] }
 env_logger = "0.11.5"
 getrandom = "0.3.1"
@@ -53,21 +53,5 @@ version = "0.24.9"
 default-features = false
 features = ["png", "jpeg", "tga"]
 
-# [patch.'https://github.com/ktravis/naga-to-tokenstream']
-# naga-to-tokenstream = {path = "../naga-to-tokenstream" }
-
-[build-dependencies]
-# generate-wgsl-oil = {path = "../generate-wgsl-oil/", features = ["bytemuck", "glam", "prettyplease"] }
-generate-wgsl-oil = { git = "https://github.com/ktravis/generate-wgsl-oil", features = ["bytemuck", "glam", "prettyplease"] }
-
 [profile.dev.package.asefile]
 opt-level = 2  # or 3
-
-# needed for cargo-flamegraph
-[target.x86_64-unknown-linux-gnu]
-rustflags = ["-Clink-arg=-Wl,--no-rosegment"]
-
-# also needed for cargo-flamegraph
-[profile.release]
-debug = true
-strip = false

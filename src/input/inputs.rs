@@ -3,7 +3,7 @@ use winit::keyboard::KeyCode;
 
 #[derive(Debug, Display, Copy, Clone, Eq, Hash, PartialEq)]
 pub enum AxisInput {
-    #[display(fmt = "<{}, {}>", _0, _1)]
+    #[display("<{}, {}>", _0, _1)]
     Digital(DigitalInput, DigitalInput),
     Analog(AnalogInput),
 }

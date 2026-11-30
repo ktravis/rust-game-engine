@@ -161,6 +161,7 @@ pub fn derive_vertex_input_type(ts: proc_macro::TokenStream) -> proc_macro::Toke
     .into()
 }
 
+#[allow(unused)]
 fn is_basic_wgsl_type(t: &str) -> bool {
     let vec_re = regex::Regex::new(r"^vec[2-4]([ifuh]|<(.*)>)$").unwrap();
     let mat_re = regex::Regex::new(r"^mat[2-4]x[2-4]([fh]|<(.*)>)$").unwrap();

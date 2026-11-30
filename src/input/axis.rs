@@ -34,10 +34,11 @@ impl AxisDirection {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Display, Eq, PartialEq)]
 enum DigitalAxisState {
     None,
     One(AxisDirection),
+    #[display("({first}, {second})")]
     Both {
         first: AxisDirection,
         second: AxisDirection,
@@ -87,17 +88,16 @@ impl DigitalAxisState {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Display)]
 enum RawAxisBinding {
     // TODO: change this into input: AxisInput, state: AxisState
+    #[display("digital(pair: ({}, {}), state: {state}", pair.0, pair.1)]
     Digital {
         pair: (DigitalInput, DigitalInput),
         state: DigitalAxisState,
     },
-    Analog {
-        input: AnalogInput,
-        value: f32,
-    },
+    #[display("analog(input: {input}, value: {value}")]
+    Analog { input: AnalogInput, value: f32 },
 }
 
 impl From<AxisInput> for RawAxisBinding {
@@ -168,7 +168,9 @@ impl RawAxisBinding {
 }
 
 #[derive(Debug, Display, Clone)]
-#[display(fmt = "")]
+#[display(
+    "(raw: {raw:?}, active: {active_indices:?}, overlap_mode: {overlap_mode}, dirty: {dirty})"
+)]
 pub struct Axis {
     overlap_mode: OverlapMode,
     raw: Vec<RawAxisBinding>,
