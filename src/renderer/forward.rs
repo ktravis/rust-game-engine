@@ -22,7 +22,7 @@ use super::{
     RenderState, TextureBuilder,
 };
 
-const SKYBOX_SHADER: &'static str = crate::wgsl!(
+const SKYBOX_SHADER: &'static str = /* wgsl */
     r#"
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -40,10 +40,9 @@ fn vs_main(
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4(lighting_group_skybox_color, 1.0);
-}"#
-);
+}"#;
 
-const DEPTH_ONLY_SHADER: &'static str = crate::wgsl!(
+const DEPTH_ONLY_SHADER: &'static str = /* wgsl */
     r#"
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -68,10 +67,9 @@ fn vs_main(
 }
 
 @fragment
-fn fs_main(in: VertexOutput) { }"#
-);
+fn fs_main(in: VertexOutput) { }"#;
 
-const FORWARD_LIGHTING_SHADER: &'static str = crate::wgsl!(
+const FORWARD_LIGHTING_SHADER: &'static str = /* wgsl */
     r#"
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -210,8 +208,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     return vec4(total_light.xyz, albedo_spec.a);
-}"#
-);
+}"#;
 
 define_bind_group! {
     pub LightingGroup {
@@ -411,6 +408,7 @@ impl ForwardGeometryPass {
             occlusion_map.unwrap_or_else(|| state.default_texture_bind_group().clone());
         self.view_proj_bind_group
             .update(display.queue(), *view_projection);
+        // TODO: this should instead be done after drawing the scene
         state
             .render_pass(
                 &display,
@@ -449,6 +447,17 @@ impl ForwardGeometryPass {
                     r.set_bind_group(3, self.lighting_group.bind_group(), &[]);
                     r.set_bind_group(4, &occlusion_map, &[]);
                     r.multi_draw_indexed_indirect(&self.indirect_command_buffer, 0, count);
+
+                    for object in scene {
+                        if object.casts_shadow {
+                            continue;
+                        }
+                        r.draw_bounding_box(
+                            object.transform,
+                            self.view_proj_bind_group.bind_group(),
+                            object.tint,
+                        );
+                    }
                 },
             )
             .submit();

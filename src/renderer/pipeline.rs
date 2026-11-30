@@ -139,12 +139,6 @@ impl<'a> PipelineBuilder<'a> {
             bind_group_layouts: &refs,
             immediate_size: self.immediate_size,
         });
-        // let vv = V::vertex_buffer_layout(wgpu::VertexStepMode::Vertex, 0);
-        // let ii = I::vertex_buffer_layout(wgpu::VertexStepMode::Instance, V::next_offset());
-        // let mut vertex_buffers = vec![vv.to_wgpu()];
-        // if ii.attributes.len() > 0 {
-        //     vertex_buffers.push(ii.to_wgpu());
-        // }
         let vertex_buffer_layouts = V::vertex_buffer_layouts();
         let raw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: self.label,

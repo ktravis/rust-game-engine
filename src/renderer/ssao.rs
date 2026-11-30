@@ -18,7 +18,7 @@ use crate::{
 
 use super::{bindings::ViewProjectionUniforms, Display, Pipeline, RenderState, TextureBuilder};
 
-const SSAO_SHADER: &'static str = crate::wgsl!(
+const SSAO_SHADER: &'static str = /* wgsl */
     r#"
 // @group(0) @binding(0)
 // var<uniform> global_uniforms: GlobalUniforms;
@@ -102,10 +102,9 @@ fn fs_main(in: VertexOutput) -> @location(0) f32 {
     occlusion = 1.0 - (occlusion / f32(kernel.count));
     occlusion = pow(occlusion, 2.0);
     return occlusion;
-}"#
-);
+}"#;
 
-pub(crate) const SSAO_BLUR_SHADER: &'static str = crate::wgsl!(
+pub(crate) const SSAO_BLUR_SHADER: &'static str = /* wgsl */
     r#"
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -164,8 +163,7 @@ fn fs_main(in: VertexOutput) -> @location(0) f32 {
 
     result /= weight;
     return result;
-}"#
-);
+}"#;
 
 #[derive(Copy, Clone, Debug, PartialEq, bytemuck::Zeroable, bytemuck::Pod)]
 #[shader_uniform_data]

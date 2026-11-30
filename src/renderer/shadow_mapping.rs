@@ -17,7 +17,7 @@ use super::{lighting::LightsUniform, Display, Pipeline, RenderState, Texture, Te
 
 pub const MAX_LIGHTS: usize = 8;
 
-const SHADOW_MAPPING_SHADER: &'static str = crate::wgsl!(
+const SHADOW_MAPPING_SHADER: &'static str = /* wgsl */
     r#"
 @vertex
 fn vs_main(
@@ -38,8 +38,7 @@ fn vs_main(
 @fragment
 fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4(position.z, position.z, position.z, 1.0);
-}"#
-);
+}"#;
 
 pub struct ShadowMappingPass {
     shadow_map_pipeline: Pipeline<(ModelVertexData, InstanceDataWithNormalMatrix)>,

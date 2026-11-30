@@ -37,7 +37,7 @@ impl Default for BlurUniforms {
     }
 }
 
-const SSAO_FROM_DEPTH_SHADER: &'static str = crate::wgsl!(
+const SSAO_FROM_DEPTH_SHADER: &'static str = /* wgsl */
     r#"
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -126,10 +126,9 @@ fn fs_main(in: VertexOutput) -> @location(0) f32 {
     occlusion = pow(occlusion, 2.0);
     return occlusion;
 }
-"#
-);
+"#;
 
-const SSAO_BLUR_SHADER: &'static str = crate::wgsl!(
+const SSAO_BLUR_SHADER: &'static str = /* wgsl */
     r#"
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -188,8 +187,7 @@ fn fs_main(in: VertexOutput) -> @location(0) f32 {
 
     result /= weight;
     return result;
-}"#
-);
+}"#;
 
 #[derive(Copy, Clone, Debug, PartialEq, bytemuck::Zeroable, bytemuck::Pod)]
 #[shader_uniform_data]

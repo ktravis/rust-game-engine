@@ -58,7 +58,7 @@ impl SpriteRenderer {
     }
 }
 
-const SPRITE_SHADER: &'static str = crate::wgsl!(
+const SPRITE_SHADER: &'static str = /* wgsl */
     r#"
 // @group(0) @binding(0)
 // var t_diffuse: texture_2d<f32>;
@@ -99,5 +99,4 @@ fn vs_main(
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return in.tint_color * textureSample(diffuse_view, diffuse_sampler, in.tex_coords);
 }
-"#
-);
+"#;

@@ -317,13 +317,6 @@ impl_vertex_data_type!(Rect: {
     offset => wgpu::VertexFormat::Float32x2,
 });
 
-#[macro_export]
-macro_rules! wgsl {
-    ($s:literal) => {
-        $s
-    };
-}
-
 // TODO: should be able to define methods/helper functions for wgsl that will be included in the
 // definition
 // example:

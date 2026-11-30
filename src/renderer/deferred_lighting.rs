@@ -19,7 +19,7 @@ use super::{
     Display, Pipeline, RenderState,
 };
 
-const DEFERRED_LIGHTING_SHADER: &'static str = crate::wgsl!(
+const DEFERRED_LIGHTING_SHADER: &'static str = /* wgsl */
     r#"
 @group(0) @binding(0)
 var diffuse_view: texture_2d<f32>;
@@ -145,8 +145,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // return vec4(ao * (AMBIENT_LIGHT_FACTOR + diffuse) * albedo_spec.xyz + specular, albedo_spec.w);
     return vec4(albedo_spec.xyz * total_light.rgb, albedo_spec.w);
 }
-"#
-);
+"#;
 
 define_bind_group! {
     pub LightingGroup {

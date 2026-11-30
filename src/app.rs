@@ -179,6 +179,8 @@ impl<A: AppState> ApplicationHandler for App<A> {
             // WindowEvent::ScaleFactorChanged { scale_factor, .. } => {}
             WindowEvent::RedrawRequested => {
                 ctx.frame_timing.update();
+                ctx.render_state
+                    .per_frame_update(&ctx.display, ctx.frame_timing.time());
                 if !state.update(ctx) {
                     event_loop.exit();
                     return;

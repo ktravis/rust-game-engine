@@ -301,13 +301,9 @@ impl AppState for State {
             forward_pass,
             occlusion_pass,
             ssao_enabled: true,
-            // font_render_data: Default::default(),
             sprite_renderer,
-            // offscreen_framebuffer,
-            // render_pipelines: Default::default(),
             model_meshes,
             sponza_meshes,
-            // deferred_lighting_pass,
             cubes,
             scene: Scene::Model,
             show_light_volumes: true,
@@ -362,14 +358,6 @@ impl AppState for State {
     fn render(&mut self, ctx: &mut Context<GameControls>) -> Result<(), DisplaySurfaceError> {
         let display_view = ctx.display.view()?;
 
-        ctx.render_state.global_uniforms.update(
-            ctx.display.queue(),
-            GlobalUniforms {
-                time: ctx.frame_timing.time(),
-                screen_size: ctx.display.size_pixels().as_vec2() / RENDER_SCALE,
-                ..Zeroable::zeroed()
-            },
-        );
         let view_projection = ViewProjectionUniforms::for_camera(&self.camera);
 
         // let mut scene = vec![];
@@ -390,8 +378,8 @@ impl AppState for State {
                 .as_mat4();
                 ObjectData {
                     mesh: self.cube_mesh.clone(),
-                    texture: Some(self.cat_texture),
-                    subtexture: Some(Rect::new(-0.5, -0.5, 2.0, 2.0)),
+                    // texture: Some(self.cat_texture),
+                    subtexture: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
                     transform,
                     normal_matrix: Mat3::from_mat4(view_projection.view * transform.as_mat4())
                         .inverse()
@@ -427,6 +415,7 @@ impl AppState for State {
                 for (mesh, mat) in &self.model_meshes {
                     scene.push(ObjectData {
                         mesh: mesh.clone(),
+                        texture: Some(1),
                         transform,
                         normal_matrix,
                         tint: mat.as_ref().map(|m| m.diffuse.into()).unwrap_or_default(),
@@ -448,6 +437,7 @@ impl AppState for State {
                 for (mesh, mat) in &self.sponza_meshes {
                     scene.push(ObjectData {
                         mesh: mesh.clone(),
+                        texture: Some(1),
                         tint: mat.as_ref().map(|m| m.diffuse.into()).unwrap_or_default(),
                         transform,
                         normal_matrix,
@@ -468,7 +458,7 @@ impl AppState for State {
                     transform,
                     normal_matrix,
                     tint: (light.color * Color::from((1.0, 1.0, 1.0, 0.5))).into(),
-                    texture: None,
+                    texture: Some(1),
                     casts_shadow: false,
                     ..Default::default()
                 });

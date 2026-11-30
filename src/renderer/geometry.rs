@@ -20,7 +20,7 @@ use super::{
     instance::InstanceRenderData, Display, Pipeline, PipelineBuilder, RenderState, TextureBuilder,
 };
 
-const GEOMETRY_SHADER: &'static str = crate::wgsl!(
+const GEOMETRY_SHADER: &'static str = /* wgsl */
     r#"
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -64,8 +64,7 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
     out.g_albedo_spec = in.tint_color * textureSample(diffuse_view, diffuse_sampler, in.tex_coords);
     return out;
 }
-"#
-);
+"#;
 
 define_bind_group! {
     pub GeometryBuffers {
@@ -80,9 +79,6 @@ define_bind_group! {
 
 pub struct GeometryPass {
     pipeline: Pipeline<ModelVertexData>,
-    // pub g_position: Texture,
-    // pub g_normal: Texture,
-    // pub g_albedo_specular: Texture,
     depth_target_view: DepthTextureView,
     bind_group: BindGroup<GeometryBuffers>,
     view_proj_bind_group: UniformBindGroup<ViewProjectionUniforms>,

@@ -4,11 +4,11 @@ use crate::{
 };
 
 #[rustfmt::skip]
-pub const DEFAULT_TEXTURE_DATA: [u8; 16] = [
-    255, 255, 255, 255,
-    255, 255, 255, 255,
-    255, 255, 255, 255,
-    255, 255, 255, 255,
+pub const DEBUG_TEXTURE_DATA: [u8; 16] = [
+    255, 255,   0, 255,
+      0,   0, 255, 255,
+      0,   0, 255, 255,
+    255, 255,   0, 255,
 ];
 
 // TODO: needed?
