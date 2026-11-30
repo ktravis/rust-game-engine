@@ -220,8 +220,7 @@ pub struct RenderState {
 
     texture_bind_group_layouts: HashMap<wgpu::TextureFormat, wgpu::BindGroupLayout>,
     default_texture: BoundTexture,
-    debug_texture: BoundTexture,
-
+    // debug_texture: BoundTexture,
     scene_verts: Vec<ModelVertexData>,
     scene_indices: Vec<u16>,
     scene_vertex_buffer: Option<wgpu::Buffer>,
@@ -332,7 +331,8 @@ impl RenderState {
 
         let mut textures = vec![];
 
-        let debug_texture = {
+        /* let debug_texture = */
+        {
             let t = TextureBuilder::default()
                 .with_label("debug_texture")
                 .with_address_mode(wgpu::AddressMode::Repeat)
@@ -386,7 +386,7 @@ impl RenderState {
             wireframe_cube_vertex_buffer,
             wireframe_cube_index_buffer,
             default_texture,
-            debug_texture,
+            // debug_texture,
             textures,
             texture_array: None,
         }

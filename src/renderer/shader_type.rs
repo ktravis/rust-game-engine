@@ -453,7 +453,7 @@ macro_rules! create_shader_ex {
                 .device()
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some($name),
-                    source: wgpu::ShaderSource::Wgsl(dbg!(std::borrow::Cow::Owned([
+                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned([
                         <$inputs as ::rust_game_engine::renderer::shader_type::VertexInputs>::definition(),
                         definitions,
                         $({
@@ -462,7 +462,7 @@ macro_rules! create_shader_ex {
                             s
                         },)*
                         $src,
-                    ].concat()))),
+                    ].concat())),
                 })
         }
     };

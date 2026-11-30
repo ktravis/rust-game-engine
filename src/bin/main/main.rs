@@ -1,37 +1,30 @@
 use std::ops::DerefMut;
 
-use bytemuck::Zeroable;
 use glam::{vec2, vec3, Mat3, Mat4};
 use itertools::Itertools;
-use rust_game_engine::app::{App, AppState, Context};
-use rust_game_engine::color::Color;
-use rust_game_engine::renderer::bindings::{
-    create_uniform_bind_group, DepthBuffer, UniformBindGroup,
-};
-use rust_game_engine::renderer::forward::ForwardGeometryPass;
-use rust_game_engine::renderer::geometry::GeometryPass;
-use rust_game_engine::renderer::instance::{
-    BasicInstanceData, InstanceDataWithNormalMatrix, InstanceStorage, ObjectData,
-};
-use rust_game_engine::renderer::lighting::{Light, LightKind};
-use rust_game_engine::renderer::model::Model;
-use rust_game_engine::renderer::shader_type::GlobalUniforms;
-use rust_game_engine::renderer::shadow_mapping::ShadowMappingPass;
-use rust_game_engine::renderer::sprite_renderer::SpriteRenderer;
-use rust_game_engine::renderer::ssao_from_depth::SSAOPass;
-use rust_game_engine::renderer::state::MeshRef;
-use rust_game_engine::renderer::text::RenderableFont;
-use rust_game_engine::renderer::DisplaySurfaceError;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::EventLoop;
 
 use controlset_derive::ControlSet;
+use rust_game_engine::app::{App, AppState, Context};
 use rust_game_engine::assets::AssetManager;
 use rust_game_engine::camera::Camera;
+use rust_game_engine::color::Color;
 use rust_game_engine::geom::{cube, Point, Rect};
 use rust_game_engine::input::{Axis, Button, Key, Toggle};
 use rust_game_engine::renderer::{
-    text::TextDisplayOptions, Display, ScalingMode, TextureBuilder, ViewProjectionUniforms,
+    bindings::{create_uniform_bind_group, DepthBuffer, UniformBindGroup},
+    forward::ForwardGeometryPass,
+    geometry::GeometryPass,
+    instance::{BasicInstanceData, InstanceDataWithNormalMatrix, InstanceStorage, ObjectData},
+    lighting::{Light, LightKind},
+    model::Model,
+    shadow_mapping::ShadowMappingPass,
+    sprite_renderer::SpriteRenderer,
+    ssao_from_depth::SSAOPass,
+    state::MeshRef,
+    text::{RenderableFont, TextDisplayOptions},
+    Display, DisplaySurfaceError, ScalingMode, TextureBuilder, ViewProjectionUniforms,
 };
 use rust_game_engine::sprite_manager::SpriteManager;
 use rust_game_engine::transform::{Transform, Transform2D, Transform3D};

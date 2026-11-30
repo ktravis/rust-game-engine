@@ -423,16 +423,16 @@ impl SSAOPass {
                     "SSAO Blur Pass - X",
                     &[ColorTarget::from(&self.blur_temp_buffer.resource.view)],
                     None,
-                    |r| {
+                    |_r| {
                         todo!("this is all wrong");
-                        r.set_bind_group(0, self.output_texture.bind_group(), &[]);
-                        let global_uniforms = r.render_state.global_uniforms.bind_group().clone();
-                        r.set_bind_group(1, &global_uniforms, &[]);
-                        // r.set_bind_group(2, self.view_proj_bind_group.bind_group(), &[]);
-                        r.set_bind_group(3, geometry_buffers.bind_group(), &[]);
-                        r.set_bind_group(4, self.blur_uniforms.bind_group(), &[]);
-                        r.set_pipeline(&self.blur_pipeline);
-                        r.draw_scene_mesh(quad, 0..1);
+                        // r.set_bind_group(0, self.output_texture.bind_group(), &[]);
+                        // let global_uniforms = r.render_state.global_uniforms.bind_group().clone();
+                        // r.set_bind_group(1, &global_uniforms, &[]);
+                        // // r.set_bind_group(2, self.view_proj_bind_group.bind_group(), &[]);
+                        // r.set_bind_group(3, geometry_buffers.bind_group(), &[]);
+                        // r.set_bind_group(4, self.blur_uniforms.bind_group(), &[]);
+                        // r.set_pipeline(&self.blur_pipeline);
+                        // r.draw_scene_mesh(quad, 0..1);
                     },
                 )
                 .submit();
