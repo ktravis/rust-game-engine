@@ -1,32 +1,37 @@
 use std::ops::DerefMut;
 
 use bytemuck::Zeroable;
-use glam::{vec2, vec3, vec4, Mat4, Quat, Vec2, Vec3};
+use glam::{vec2, vec3, Mat3, Mat4};
 use itertools::Itertools;
 use rust_game_engine::app::{App, AppState, Context};
+use rust_game_engine::color::Color;
+use rust_game_engine::renderer::bindings::{
+    create_uniform_bind_group, DepthBuffer, UniformBindGroup,
+};
 use rust_game_engine::renderer::forward::ForwardGeometryPass;
 use rust_game_engine::renderer::geometry::GeometryPass;
+use rust_game_engine::renderer::instance::{
+    BasicInstanceData, InstanceDataWithNormalMatrix, InstanceStorage, ObjectData,
+};
 use rust_game_engine::renderer::lighting::{Light, LightKind};
-use rust_game_engine::renderer::model::LoadModel;
+use rust_game_engine::renderer::model::Model;
+use rust_game_engine::renderer::shader_type::GlobalUniforms;
 use rust_game_engine::renderer::shadow_mapping::ShadowMappingPass;
+use rust_game_engine::renderer::sprite_renderer::SpriteRenderer;
 use rust_game_engine::renderer::ssao_from_depth::SSAOPass;
+use rust_game_engine::renderer::state::MeshRef;
 use rust_game_engine::renderer::text::RenderableFont;
-use rust_game_engine::renderer::{InstanceDataWithNormalMatrix, MeshRef, RenderTarget};
+use rust_game_engine::renderer::DisplaySurfaceError;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::EventLoop;
 
 use controlset_derive::ControlSet;
 use rust_game_engine::assets::AssetManager;
 use rust_game_engine::camera::Camera;
-use rust_game_engine::geom::{BasicVertexData, ModelVertexData, Point};
+use rust_game_engine::geom::{cube, Point, Rect};
 use rust_game_engine::input::{Axis, Button, Key, Toggle};
 use rust_game_engine::renderer::{
-    instance::InstanceRenderData,
-    mesh::LoadMesh,
-    state::{GlobalUniforms, ViewProjectionUniforms},
-    text::TextDisplayOptions,
-    BasicInstanceData, Display, OffscreenFramebuffer, RenderData, ScalingMode, TextureBuilder,
-    TextureRef,
+    text::TextDisplayOptions, Display, ScalingMode, TextureBuilder, ViewProjectionUniforms,
 };
 use rust_game_engine::sprite_manager::SpriteManager;
 use rust_game_engine::transform::{Transform, Transform2D, Transform3D};
@@ -59,31 +64,36 @@ struct GameAssets {
     sprites: SpriteManager,
 }
 
+#[allow(dead_code)]
 struct State {
     asset_manager: AssetManager<GameAssets>,
 
     // TODO: BitmapFontRenderer
     default_font: RenderableFont,
 
-    sprite_render_data: RenderData<BasicVertexData, BasicInstanceData>,
-    offscreen_framebuffer: OffscreenFramebuffer,
+    sprite_renderer: SpriteRenderer,
+    // offscreen_framebuffer: OffscreenFramebuffer,
     shadow_mapping_pass: ShadowMappingPass,
     geometry_pass: GeometryPass,
     occlusion_pass: SSAOPass,
     ssao_enabled: bool,
+    show_light_volumes: bool,
     // deferred_lighting_pass: LightingPass,
     forward_pass: ForwardGeometryPass,
+    proj_matrix_bind_group: UniformBindGroup<Mat4>,
+    instance_storage: InstanceStorage,
 
     // "game" state
     camera: Camera,
     lights: Vec<Light>,
-    sprite_instances: Vec<InstanceRenderData>,
-    crate_texture: TextureRef,
-    cat_texture: TextureRef,
-    cube_mesh: MeshRef<ModelVertexData>,
+    sprite_instances: Vec<BasicInstanceData>,
+    crate_texture: u32,
+    cat_texture: u32,
+    cube_mesh: MeshRef,
 
-    model_meshes: Vec<(MeshRef<ModelVertexData>, Option<tobj::Material>)>,
+    model_meshes: Vec<(MeshRef, Option<tobj::Material>)>,
     cubes: Vec<Transform3D>,
+    sponza_meshes: Vec<(MeshRef, Option<tobj::Material>)>,
 
     scene: Scene,
 }
@@ -94,21 +104,19 @@ impl State {
         let sprite_ref = self.asset_manager.sprites.get_sprite_ref("guy").unwrap();
         let sprite = self.asset_manager.sprites.get_sprite(sprite_ref);
         for _ in 0..100 {
-            self.sprite_instances.push(
-                self.sprite_render_data.for_instance(BasicInstanceData {
-                    subtexture: sprite.frames[0].region,
-                    transform: Transform2D {
-                        position: vec2(
-                            (rand::random::<u32>() % size.x) as f32,
-                            (rand::random::<u32>() % size.y) as f32,
-                        ),
-                        scale: 4.0 * sprite.size.as_vec2(),
-                        ..Default::default()
-                    }
-                    .as_mat4(),
+            self.sprite_instances.push(BasicInstanceData {
+                subtexture: sprite.frames[0].region,
+                transform: Transform2D {
+                    position: vec2(
+                        (rand::random::<u32>() % size.x) as f32,
+                        (rand::random::<u32>() % size.y) as f32,
+                    ),
+                    scale: 4.0 * sprite.size.as_vec2(),
                     ..Default::default()
-                }),
-            );
+                }
+                .as_mat4(),
+                ..Default::default()
+            });
         }
     }
 }
@@ -117,6 +125,7 @@ impl State {
 enum Scene {
     Cubes,
     Model,
+    Sponza,
 }
 
 impl AppState for State {
@@ -125,14 +134,13 @@ impl AppState for State {
     fn new(ctx: &mut Context<Self::Controls>) -> Self {
         let mut asset_manager = AssetManager::new(GameAssets::default(), "./res/");
 
-        let camera = Camera::new(vec3(0.0, 2.3, 6.0), 960.0 / 720.0);
+        let camera = Camera::new(vec3(0.0, 2.3, -12.0), 960.0 / 720.0);
 
         let cube_mesh = ctx
             .render_state
-            .prepare_mesh(ctx.display.device().load_cube_mesh());
+            .add_mesh_data(&cube::VERTICES, &cube::INDICES);
 
-        let crate_texture = ctx.render_state.load_texture(
-            &ctx.display,
+        let crate_texture = ctx.render_state.add_texture(
             ctx.display
                 .load_texture_bytes(
                     include_bytes!("../../../res/images/crate.png"),
@@ -140,85 +148,112 @@ impl AppState for State {
                 )
                 .unwrap(),
         );
-        let cat_texture = ctx.render_state.load_texture(
-            &ctx.display,
+        let cat_texture = ctx.render_state.add_texture(
             ctx.display
                 .load_texture_bytes(
                     include_bytes!("../../../res/images/sample.png"),
-                    TextureBuilder::labeled("sample"),
+                    TextureBuilder::labeled("sample")
+                        .with_border_color(wgpu::SamplerBorderColor::OpaqueWhite)
+                        .with_filter_mode(wgpu::FilterMode::Linear)
+                        .with_address_mode(wgpu::AddressMode::MirrorRepeat),
                 )
                 .unwrap(),
         );
 
+        ctx.render_state.upload_textures(&ctx.display);
+
         asset_manager.track_glob("./res/sprites/*.aseprite", |state, path, f| {
             state.sprites.add_sprite_file(path.to_path_buf(), f);
         });
-        let sprite_atlas = ctx.render_state.load_texture(
-            &ctx.display,
-            TextureBuilder::labeled("sprite_atlas").from_image(
-                ctx.display.device(),
-                ctx.display.queue(),
-                asset_manager.sprites.atlas_image(),
-            ),
+        let sprite_atlas = TextureBuilder::labeled("sprite_atlas").from_image(
+            ctx.display.device(),
+            ctx.display.queue(),
+            asset_manager.sprites.atlas_image(),
         );
+        let sprite_renderer =
+            SpriteRenderer::new(&mut ctx.render_state, &ctx.display, sprite_atlas);
 
-        let model = ctx
-            .display
-            .device()
-            // .load_model("./res/models/jeep.obj")
-            .load_model("./res/models/room_thickwalls.obj")
-            .unwrap();
+        let model = Model::load(
+            // "./res/models/jeep.obj",
+            "./res/models/room_thickwalls.obj",
+        )
+        .unwrap();
 
         let model_meshes = model
             .meshes
             .into_iter()
-            .map(|m| (ctx.render_state.prepare_mesh(m.mesh), m.material))
+            .map(|m| {
+                (
+                    ctx.render_state
+                        .add_mesh_data(&m.mesh_data.vertices, &m.mesh_data.indices),
+                    m.material,
+                )
+            })
             .collect();
+
+        let sponza = Model::load("./res/models/sponza/sponza.obj").unwrap();
+
+        println!("sponza_meshes count: {}", sponza.meshes.len());
+        let sponza_meshes = sponza
+            .meshes
+            .into_iter()
+            .map(|m| {
+                (
+                    ctx.render_state
+                        .add_mesh_data(&m.mesh_data.vertices, &m.mesh_data.indices),
+                    m.material,
+                )
+            })
+            .collect();
+        ctx.render_state.upload_meshes(&ctx.display);
 
         let fb_size = Point::from((
             (WINDOW_SIZE.width as f32 / RENDER_SCALE) as u32,
             (WINDOW_SIZE.height as f32 / RENDER_SCALE) as u32,
         ));
-        let offscreen_framebuffer =
-            ctx.render_state
-                .create_offscreen_framebuffer(&ctx.display, fb_size, None);
 
-        let sprite_render_data = RenderData {
-            pipeline: None,
-            texture: sprite_atlas,
-            mesh: ctx.render_state.quad_mesh(),
-        };
         ctx.set_cursor_captured(true);
 
         let shadow_mapping_pass = ShadowMappingPass::new(&mut ctx.render_state, &ctx.display);
-        let forward_pass = ForwardGeometryPass::new(
-            &mut ctx.render_state,
-            &ctx.display,
-            fb_size,
-            &shadow_mapping_pass.shadow_map_texture(),
-        );
-        let geometry_pass = GeometryPass::new(&mut ctx.render_state, &ctx.display, fb_size);
+        let forward_pass = {
+            let smt = shadow_mapping_pass.shadow_map_texture();
+            ForwardGeometryPass::new(
+                &mut ctx.render_state,
+                &ctx.display,
+                fb_size,
+                smt.view.clone(),
+                smt.sampler.clone(),
+            )
+        };
+        let geometry_pass = GeometryPass::new(&ctx.display, fb_size);
         let occlusion_pass = SSAOPass::new(
             &mut ctx.render_state,
             &ctx.display,
             fb_size,
-            &forward_pass.depth_target,
+            DepthBuffer {
+                view: forward_pass.depth_target_view.clone(),
+                sampler: forward_pass.depth_target_sampler.clone(),
+            },
             &camera,
         );
 
         let mut cubes = vec![];
         for x in 0..32 {
             for z in 0..32 {
+                let dx = x as f32 - 16.0;
+                let dz = z as f32 - 16.0;
+                let dr = (dx * dx + dz * dz) / (24.0 * 24.0);
                 cubes.push(Transform3D {
-                    position: vec3(
-                        2.0 * (x as f32 - 16.0),
-                        rand::random::<f32>() * 1.5,
-                        2.0 * (z as f32 - 16.0),
-                    ),
+                    position: vec3(2.0 * dx, rand::random::<f32>() * 1.5, 2.0 * dz),
+                    scale: vec3(1.0, 1.0 + 20.0 * dr, 1.0),
                     ..Default::default()
                 });
             }
         }
+        let proj_matrix_bind_group =
+            create_uniform_bind_group(ctx.display.device(), Default::default());
+
+        let instance_storage = InstanceStorage::new(&ctx.display, 512);
 
         Self {
             asset_manager,
@@ -236,35 +271,53 @@ impl AppState for State {
                 // }
                 // .into(),
                 LightKind::Spot {
-                    position: vec3(0.0, 2.0, -10.0),
-                    direction: vec3(0.0, -1.0, 30.0),
-                    fov_degrees: 30.0,
+                    position: vec3(0.0, 5.0, 0.0),
+                    direction: vec3(0.0, -8.0, 30.0),
+                    fov_degrees: 60.0,
                     reach: 40.0,
                 }
                 .into(),
+                // Light {
+                //     color: Color::RED,
+                //     kind: LightKind::Spot {
+                //         position: vec3(0.0, 5.0, 0.0),
+                //         direction: vec3(0.0, -8.0, 30.0),
+                //         fov_degrees: 60.0,
+                //         reach: 40.0,
+                //     },
+                // },
+                Light {
+                    color: Color::GREEN,
+                    kind: LightKind::Spot {
+                        position: vec3(0.0, 5.0, 0.0),
+                        direction: vec3(0.0, -8.0, 30.0),
+                        fov_degrees: 60.0,
+                        reach: 40.0,
+                    },
+                },
             ],
             shadow_mapping_pass,
             geometry_pass,
             forward_pass,
             occlusion_pass,
             ssao_enabled: true,
-            // font_render_data: Default::default(),
-            sprite_render_data,
-            offscreen_framebuffer,
-            // render_pipelines: Default::default(),
+            sprite_renderer,
             model_meshes,
-            // deferred_lighting_pass,
+            sponza_meshes,
             cubes,
             scene: Scene::Model,
+            show_light_volumes: true,
+            proj_matrix_bind_group,
+            instance_storage,
         }
     }
 
     fn update(&mut self, ctx: &mut Context<GameControls>) -> bool {
         if self.asset_manager.check_for_updates() {
             if self.asset_manager.sprites.maybe_rebuild() {
-                ctx.render_state.replace_texture(
+                self.sprite_renderer.update(
+                    &mut ctx.render_state,
                     &ctx.display,
-                    self.sprite_render_data.texture,
                     TextureBuilder::labeled("sprite_atlas").from_image(
                         ctx.display.device(),
                         ctx.display.queue(),
@@ -302,123 +355,160 @@ impl AppState for State {
         true
     }
 
-    fn render(&mut self, ctx: &mut Context<GameControls>) -> Result<(), wgpu::SurfaceError> {
-        ctx.render_state.global_uniforms.update(
-            ctx.display.queue(),
-            GlobalUniforms {
-                time: ctx.frame_timing.time(),
-                screen_size: ctx.display.size_pixels().as_vec2() / RENDER_SCALE,
-                ..Zeroable::zeroed()
-            },
-        );
-        let view_proj = ViewProjectionUniforms::for_camera(&self.camera);
+    fn render(&mut self, ctx: &mut Context<GameControls>) -> Result<(), DisplaySurfaceError> {
+        let display_view = ctx.display.view()?;
+
+        let view_projection = ViewProjectionUniforms::for_camera(&self.camera);
 
         // let mut scene = vec![];
         let mut scene = vec![
-            InstanceRenderData {
+            ObjectData {
                 texture: Some(self.crate_texture),
-                mesh: self.cube_mesh,
-                instance: InstanceDataWithNormalMatrix::from_basic(
-                    Default::default(),
-                    view_proj.view,
-                ),
-                pipeline: None,
+                mesh: self.cube_mesh.clone(),
+                normal_matrix: Mat3::from_mat4(view_projection.view).inverse().transpose(),
+                casts_shadow: true,
+                ..Default::default()
             },
-            InstanceRenderData {
-                mesh: self.cube_mesh,
-                instance: InstanceDataWithNormalMatrix::from_basic(
-                    BasicInstanceData {
-                        tint: vec4(1.0, 0.9, 0.9, 1.0).into(),
-                        transform: Transform3D {
-                            position: vec3(
-                                -1.0 + f32::sin(ctx.frame_timing.time()) * 5.0,
-                                1.5,
-                                -0.4,
-                            ),
-                            ..Default::default()
-                        }
-                        .as_mat4(),
-                        ..Default::default()
-                    },
-                    view_proj.view,
-                ),
-                texture: None,
-                pipeline: None,
-            },
-            InstanceRenderData {
-                mesh: self.cube_mesh,
-                instance: InstanceDataWithNormalMatrix::from_basic(
-                    BasicInstanceData {
-                        // tint: vec4(0.88, 0.82, 0.8, 1.0).into(),
-                        transform: Transform3D {
-                            position: vec3(0.0, -1.5, 0.0),
-                            scale: vec3(30.0, 0.5, 30.0),
-                            ..Default::default()
-                        }
-                        .as_mat4(),
-                        ..Default::default()
-                    },
-                    view_proj.view,
-                ),
-                texture: None,
-                pipeline: None,
+            {
+                let transform = Transform3D {
+                    position: vec3(0.0, -1.5, 0.0),
+                    scale: vec3(20.0, 0.5, 20.0),
+                    ..Default::default()
+                }
+                .as_mat4();
+                ObjectData {
+                    mesh: self.cube_mesh.clone(),
+                    // texture: Some(self.cat_texture),
+                    subtexture: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
+                    transform,
+                    normal_matrix: Mat3::from_mat4(view_projection.view * transform.as_mat4())
+                        .inverse()
+                        .transpose(),
+                    casts_shadow: true,
+                    ..Default::default()
+                }
             },
         ];
         match self.scene {
             Scene::Cubes => {
-                scene.extend(self.cubes.iter().map(|t| InstanceRenderData {
-                    mesh: self.cube_mesh,
-                    instance: InstanceDataWithNormalMatrix::from_basic(
-                        BasicInstanceData {
-                            transform: t.as_mat4(),
-                            ..Default::default()
-                        },
-                        view_proj.view,
-                    ),
-                    texture: None,
-                    pipeline: None,
+                scene.extend(self.cubes.iter().map(|t| {
+                    ObjectData {
+                        mesh: self.cube_mesh.clone(),
+                        transform: t.as_mat4(),
+                        normal_matrix: Mat3::from_mat4(view_projection.view * t.as_mat4())
+                            .inverse()
+                            .transpose(),
+                        casts_shadow: true,
+                        ..Default::default()
+                    }
                 }));
             }
             Scene::Model => {
+                let transform = Transform3D {
+                    position: vec3(0.0, 0.0, 5.0),
+                    ..Default::default()
+                }
+                .as_mat4();
+                let normal_matrix = Mat3::from_mat4(view_projection.view * transform.as_mat4())
+                    .inverse()
+                    .transpose();
                 for (mesh, mat) in &self.model_meshes {
-                    scene.push(InstanceRenderData {
-                        mesh: *mesh,
-                        instance: InstanceDataWithNormalMatrix::from_basic(
-                            BasicInstanceData {
-                                tint: mat.as_ref().map(|m| m.diffuse.into()).unwrap_or_default(),
-                                transform: Transform3D {
-                                    position: vec3(0.0, 0.0, 5.0),
-                                    // scale: vec3(0.02, 0.02, 0.02),
-                                    ..Default::default()
-                                }
-                                .as_mat4(),
-                                ..Default::default()
-                            },
-                            view_proj.view,
-                        ),
-                        texture: None,
-                        pipeline: None,
+                    scene.push(ObjectData {
+                        mesh: mesh.clone(),
+                        texture: Some(1),
+                        transform,
+                        normal_matrix,
+                        tint: mat.as_ref().map(|m| m.diffuse.into()).unwrap_or_default(),
+                        casts_shadow: true,
+                        ..Default::default()
+                    });
+                }
+            }
+            Scene::Sponza => {
+                let transform = Transform3D {
+                    // position: vec3(0.0, 0.0, 5.0),
+                    scale: vec3(0.02, 0.02, 0.02),
+                    ..Default::default()
+                }
+                .as_mat4();
+                let normal_matrix = Mat3::from_mat4(view_projection.view * transform.as_mat4())
+                    .inverse()
+                    .transpose();
+                for (mesh, mat) in &self.sponza_meshes {
+                    scene.push(ObjectData {
+                        mesh: mesh.clone(),
+                        texture: Some(1),
+                        tint: mat.as_ref().map(|m| m.diffuse.into()).unwrap_or_default(),
+                        transform,
+                        normal_matrix,
+                        casts_shadow: true,
+                        ..Default::default()
                     });
                 }
             }
         }
 
+        if ctx.input.debug.on && self.show_light_volumes {
+            for light in &self.lights {
+                let transform = light.debug_transform(&self.camera.frustum());
+                let normal_matrix = Mat3::from_mat4(view_projection.view * transform.as_mat4());
+                scene.push(ObjectData {
+                    mesh: self.cube_mesh.clone(),
+                    material: 1,
+                    transform,
+                    normal_matrix,
+                    tint: (light.color * Color::from((1.0, 1.0, 1.0, 0.5))).into(),
+                    texture: Some(1),
+                    casts_shadow: false,
+                    ..Default::default()
+                });
+            }
+        }
+
+        self.instance_storage.clear();
+        for o in &scene {
+            self.instance_storage
+                .add(&InstanceDataWithNormalMatrix::from(o));
+        }
+        self.instance_storage.update_buffer(&ctx.display);
+
         // Populate G buffers
-        // self.geometry_pass
-        //     .run(&mut ctx.render_state, &ctx.display, &view_proj, &scene);
+        // self.geometry_pass.run(
+        //     &mut ctx.render_state,
+        //     &ctx.display,
+        //     &view_projection,
+        //     &scene,
+        // );
 
-        self.forward_pass
-            .depth_prepass(&mut ctx.render_state, &ctx.display, &view_proj, &scene);
+        self.forward_pass.depth_prepass(
+            &mut ctx.render_state,
+            &ctx.display,
+            &view_projection,
+            &scene,
+            self.instance_storage.buffer(),
+        );
 
-        let occlusion_map = if self.ssao_enabled {
+        let occlusion_map = self.ssao_enabled.then(|| {
             self.occlusion_pass
-                .run(&mut ctx.render_state, &ctx.display, &view_proj)
-        } else {
-            ctx.render_state.default_texture()
-        };
+                .run(&mut ctx.render_state, &ctx.display, &view_projection)
+                .bind_group()
+                .clone()
+        });
+
+        // Rotate spotlights
+        // self.lights
+        //     .iter_mut()
+        //     .enumerate()
+        //     .for_each(|(i, light)| match &mut light.kind {
+        //         LightKind::Directional { .. } => todo!(),
+        //         LightKind::Spot { direction, .. } => {
+        //             *direction = Mat3::from_rotation_y((i as f32 + 0.5) * 0.01) * *direction;
+        //         }
+        //     });
 
         self.forward_pass
-            .lights_uniform
+            .lighting_group
+            .lights
             .update_with(ctx.display.queue(), |u| {
                 u.lights = self.lights.clone();
                 u.view_frustum = self.camera.frustum();
@@ -427,87 +517,58 @@ impl AppState for State {
         self.shadow_mapping_pass.run(
             &mut ctx.render_state,
             &ctx.display,
-            &self.forward_pass.lights_uniform,
+            &self.forward_pass.lighting_group.lights,
             &scene,
+            self.instance_storage.buffer(),
         );
-
-        // if ctx.input.debug.on {
-        for light in &self.lights {
-            let pos = light.kind.position();
-            scene.push(InstanceRenderData {
-                mesh: self.cube_mesh,
-                instance: InstanceDataWithNormalMatrix::from_basic(
-                    BasicInstanceData {
-                        transform: Mat4::from_scale_rotation_translation(
-                            vec3(0.05, 2.5, 0.05),
-                            Quat::from_rotation_arc(Vec3::Y, pos.normalize()),
-                            Vec3::ZERO,
-                        ) * Mat4::from_translation(Vec3::Y),
-                        tint: light.color.into(),
-                        ..Default::default()
-                    },
-                    view_proj.view,
-                ),
-                texture: None,
-                pipeline: None,
-            });
-            // scene.push(InstanceRenderData {
-            //     mesh: self.cube_mesh,
-            //     instance: InstanceDataWithNormalMatrix::from_basic(
-            //         BasicInstanceData {
-            //             transform: light.view.inverse() * Mat4::from_scale(vec3(30.0, 40.0, 20.0)),
-            //             tint: light.color.into(),
-            //             ..Default::default()
-            //         },
-            //         view_proj.view,
-            //     ),
-            //     texture: None,
-            //     pipeline: None,
-            // });
-        }
-        // }
 
         self.forward_pass.run(
             &mut ctx.render_state,
             &ctx.display,
-            &view_proj,
+            &view_projection,
             &scene,
-            occlusion_map,
+            occlusion_map.clone(),
+            self.instance_storage.buffer(),
         );
 
+        self.proj_matrix_bind_group
+            .update(ctx.display.queue(), display_view.orthographic_projection());
+
         // Draw offscreen buffer, overlay with 2d elements
-        let display_view = ctx.display.view()?;
         let mut enc = ctx
             .render_state
             .render_pass(
                 &ctx.display,
                 "Default Pass",
-                &[RenderTarget::TextureView(display_view.view())],
-                Some(RenderTarget::TextureView(
-                    &display_view.display().depth_texture().view,
-                )),
-                &ViewProjectionUniforms {
-                    projection: display_view.orthographic_projection(),
-                    ..Default::default()
-                },
+                &[display_view.view().into()],
+                Some(display_view.display().depth_texture_view()),
                 |r| {
+                    let screen_texture = self.forward_pass.color_target.bind_group().clone();
+                    r.set_bind_group(0, &screen_texture, &[]);
+                    r.set_bind_group(1, self.proj_matrix_bind_group.bind_group(), &[]);
                     r.draw_quad(
-                        // self.offscreen_framebuffer.color,
-                        self.forward_pass.color_target,
+                        self.forward_pass.color_target.bind_group(),
                         ScalingMode::Centered.view_matrix(
-                            self.offscreen_framebuffer.size_pixels().as_vec2(),
+                            // self.offscreen_framebuffer.size_pixels().as_vec2(),
+                            self.forward_pass
+                                .color_target
+                                .resource
+                                .size_pixels()
+                                .as_vec2(),
                             ctx.display.size_pixels().as_vec2(),
                         ),
+                        Color::WHITE,
+                        Rect::default(),
                     );
-                    for instance in &self.sprite_instances {
-                        r.draw_instance(instance);
-                    }
+                    self.sprite_renderer
+                        .render_batch(r, self.sprite_instances.iter());
                     let text = if ctx.input.show_help.on {
                         ctx.input
                             .status()
                             .map(|(c, bindings, state)| {
                                 format!("{:?} : {} = {}", c, bindings.iter().join(", "), state)
                             })
+                            .chain([format!("pos: {:?}", self.camera.position())])
                             .join("\n")
                     } else {
                         format!("{:.2}", ctx.frame_timing.fps())
@@ -521,24 +582,26 @@ impl AppState for State {
                         },
                         TextDisplayOptions::default(),
                     );
-                    // r.draw_text(
-                    //     &self.default_font,
-                    //     format!("{:?}", self.camera.frustum().aabb()),
-                    //     Transform2D {
-                    //         position: vec2(20.0, 80.0),
-                    //         ..Default::default()
-                    //     },
-                    //     TextDisplayOptions::default(),
-                    // );
-                    r.draw_quad(
-                        // self.shadow_mapping_pass.shadow_map_debug_textures[0],
-                        occlusion_map,
+                    r.draw_text(
+                        &self.default_font,
+                        "hi there",
                         Transform2D {
-                            position: vec2(ctx.display.size_pixels().x as f32 - 266.0, 10.0),
-                            // position: ctx.display.size_pixels().as_vec2() - vec2(256.0, 256.0),
-                            scale: Vec2::splat(256.0),
+                            position: vec2(20.0, ctx.display.size_pixels().y as f32 - 50.0),
                             ..Default::default()
                         },
+                        TextDisplayOptions::default(),
+                    );
+
+                    r.draw_quad(
+                        // self.shadow_mapping_pass.shadow_map_debug_textures[0].bind_group(),
+                        occlusion_map.as_ref(),
+                        Transform2D {
+                            position: vec2(ctx.display.size_pixels().x as f32 - 266.0, 10.0),
+                            scale: glam::Vec2::splat(256.0),
+                            ..Default::default()
+                        },
+                        Color::WHITE,
+                        Rect::new(0.0, 0.0, 1.0, 1.0),
                     );
                 },
             )
@@ -551,14 +614,15 @@ impl AppState for State {
                 &mut enc,
                 wgpu::RenderPassColorAttachment {
                     view: display_view.view(),
-                    resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
+                    resolve_target: None,
+                    depth_slice: None,
                 },
                 Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &display_view.display().depth_texture().view,
+                    view: &display_view.display().depth_texture_view().raw(),
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Store,
@@ -567,10 +631,10 @@ impl AppState for State {
                 }),
                 |ui| {
                     egui::Window::new("Debug")
-                        // .vscroll(true)
+                        .vscroll(true)
                         .default_open(true)
                         // .max_width(2000.0)
-                        // .max_height(1200.0)
+                        .max_height(ctx.display.size_pixels().y as f32)
                         // .default_width(1000.0)
                         .resizable(true)
                         .anchor(egui::Align2::LEFT_TOP, [0.0, 0.0])
@@ -582,30 +646,60 @@ impl AppState for State {
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(&mut self.scene, Scene::Cubes, "cubes");
                                     ui.selectable_value(&mut self.scene, Scene::Model, "model");
+                                    ui.selectable_value(&mut self.scene, Scene::Sponza, "sponza");
                                 });
 
                             ui.separator();
-                            ui.label("Lights");
-                            let lights_uniform = self.forward_pass.lights_uniform.deref_mut();
+                            {
+                                let skybox_color =
+                                    self.forward_pass.lighting_group.skybox_color.deref_mut();
+                                let mut c = egui::Rgba::from_rgb(
+                                    skybox_color.x,
+                                    skybox_color.y,
+                                    skybox_color.z,
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label("Global light");
+                                    egui::color_picker::color_edit_button_rgba(
+                                        ui,
+                                        &mut c,
+                                        egui::color_picker::Alpha::Opaque,
+                                    );
+                                });
+                                let v = vec3(c.r(), c.g(), c.b());
+                                if *skybox_color != v {
+                                    self.forward_pass
+                                        .lighting_group
+                                        .skybox_color
+                                        .update(ctx.display.queue(), v);
+                                }
+                            }
+                            ui.separator();
+                            ui.label("Shadows");
+                            // let lights_uniform = self.forward_pass.lights_uniform.deref_mut();
+                            let lights_uniform =
+                                self.forward_pass.lighting_group.lights.deref_mut();
                             ui.label("Bias min");
                             ui.add(egui::Slider::new(
-                                &mut self.shadow_mapping_pass.depth_bias_state.constant,
-                                -10..=10,
+                                &mut lights_uniform.shadow_bias_minimum,
+                                -5.0..=5.0,
                             ));
                             ui.label("Bias factor");
                             ui.add(egui::Slider::new(
-                                &mut self.shadow_mapping_pass.depth_bias_state.slope_scale,
-                                -1.0..=5.0,
-                            ));
-                            ui.label("Bias factor");
-                            ui.add(egui::Slider::new(
-                                &mut self.shadow_mapping_pass.depth_bias_state.clamp,
-                                -1.0..=5.0,
+                                &mut lights_uniform.shadow_bias_factor,
+                                -0.1..=0.1,
                             ));
                             ui.label("Blur factor");
                             ui.add(egui::Slider::new(
                                 &mut lights_uniform.shadow_blur_half_kernel_size,
                                 0..=10,
+                            ));
+
+                            ui.separator();
+                            ui.label("Lights");
+                            ui.add(egui::Checkbox::new(
+                                &mut self.show_light_volumes,
+                                "show light volumes",
                             ));
                             {
                                 let mut c = egui::Rgba::from_rgba_premultiplied(
@@ -626,6 +720,9 @@ impl AppState for State {
                             }
 
                             for mut i in 0..(self.lights.len() as usize) {
+                                if i >= self.lights.len() {
+                                    break;
+                                }
                                 if i > 0 {
                                     ui.separator();
                                 }

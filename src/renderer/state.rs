@@ -1,125 +1,160 @@
 use std::{
     collections::HashMap,
-    hash::Hash,
+    marker::PhantomData,
+    num::NonZero,
     ops::{Deref, DerefMut, Range},
-    sync::{Arc, Mutex},
 };
 
 use bytemuck::Zeroable;
-use glam::{Mat4, Quat, Vec4};
-use slotmap::SlotMap;
-use wgpu::BindGroupLayout;
+use glam::{Mat4, Quat, Vec2, Vec4};
+use itertools::Itertools;
+use shadertype_derive::shader_uniform_data;
+use wgpu::{util::DeviceExt, wgt::DrawIndexedIndirectArgs};
 
 use super::{
     display::Display,
-    instance::{InstanceRenderData, InstanceStorage},
-    mesh::{LoadMesh, Mesh, RawMeshRef, UntypedMesh},
-    shaders,
+    instance::InstanceStorage,
+    shader_type::GlobalUniforms,
     text::{RenderableFont, TextDisplayOptions},
     texture::{Texture, TextureBuilder},
-    BasicInstanceData, BindGroup, Bindable, InstanceData, MeshRef, OffscreenFramebuffer,
-    PipelineBuilder, PipelineRef, RawPipelineRef, RenderTarget, TextureRef, UniformBindGroup,
-    UniformBuffer, UniformData, DEFAULT_TEXTURE_DATA,
+    Pipeline, PipelineBuilder, DEBUG_TEXTURE_DATA,
 };
 use crate::{
-    camera::Camera,
     color::Color,
-    geom::{BasicVertexData, Point, Rect, VertexData},
-    transform::{Transform, Transform2D},
+    geom::{cube, quad, ModelVertexData, Point, Rect},
+    renderer::{
+        bindings::{
+            create_uniform_bind_group, texture_bgl_entries, BindGroup, Bindable, DepthTextureView,
+            MaterialGroup, TextureBindingArray, UniformBindGroup, UniformBuffer,
+        },
+        instance::{BasicInstanceData, ObjectData},
+        shader_type::{VertexInput, VertexInputs},
+        ViewProjectionUniforms,
+    },
+    transform::Transform,
 };
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct MeshRef {
+    pub base_vertex: i32,
+    pub index_start: u32,
+    pub index_end: u32,
+}
+
+impl MeshRef {
+    pub fn indices(&self) -> Range<u32> {
+        self.index_start..self.index_end
+    }
+}
 
 pub type BoundTexture = BindGroup<Texture>;
 
-pub type GlobalUniforms = shaders::global::types::GlobalUniforms;
+#[derive(Debug, Clone)]
+pub enum ColorTarget<'a> {
+    TextureView(&'a wgpu::TextureView),
+    WithOps {
+        view: &'a wgpu::TextureView,
+        ops: wgpu::Operations<wgpu::Color>,
+    },
+}
 
-pub type ViewProjectionUniforms = shaders::global::types::ViewProjectionUniforms;
+impl<'a> ColorTarget<'a> {
+    pub const DEFAULT_OPS: wgpu::Operations<wgpu::Color> = wgpu::Operations {
+        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+        store: wgpu::StoreOp::Store,
+    };
 
-impl ViewProjectionUniforms {
-    pub fn for_camera(camera: &Camera) -> Self {
-        let view = camera.view_matrix();
-        assert!(
-            (view.inverse() * view * Vec4::ONE - Vec4::ONE)
-                .abs()
-                .length_squared()
-                < 0.000001
-        );
-        Self {
-            view,
-            inverse_view: view.inverse(),
-            projection: camera.perspective_matrix(),
-            camera_pos: camera.position(),
-            ..Default::default()
+    pub fn into_attachment(&self) -> wgpu::RenderPassColorAttachment<'a> {
+        match self {
+            ColorTarget::TextureView(view) => wgpu::RenderPassColorAttachment {
+                view,
+                ops: Self::DEFAULT_OPS,
+                resolve_target: None,
+                depth_slice: None,
+            },
+            ColorTarget::WithOps { view, ops } => wgpu::RenderPassColorAttachment {
+                view,
+                ops: ops.clone(),
+                resolve_target: None,
+                depth_slice: None,
+            },
         }
     }
 }
 
-impl Default for ViewProjectionUniforms {
-    fn default() -> Self {
-        Self {
-            view: Default::default(),
-            projection: Default::default(),
-            camera_pos: Default::default(),
-            inverse_view: Default::default(),
-            ..Zeroable::zeroed()
-        }
+impl<'a> From<&'a wgpu::TextureView> for ColorTarget<'a> {
+    fn from(value: &'a wgpu::TextureView) -> Self {
+        Self::TextureView(value)
     }
 }
 
-pub struct CachePool<T> {
-    items: Vec<Arc<T>>,
-    in_use: usize,
+#[shader_uniform_data]
+#[derive(Copy, Clone, Debug, Default, bytemuck::Zeroable, bytemuck::Pod)]
+pub struct ModelData {
+    pub uv_scale: Vec2,
+    pub uv_offset: Vec2,
+    pub tint: Vec4,
+    pub transform: Mat4,
+    /// only a mat3
+    pub normal_matrix: Mat4,
+    pub material: u32,
+    #[skip]
+    pub _pad: [u32; 3u32 as usize],
 }
 
-impl<T> Default for CachePool<T> {
-    fn default() -> Self {
-        Self {
-            items: vec![],
-            in_use: 0,
-        }
-    }
+const TEXT_SHADER: &str = /* wgsl */
+    r#"
+// @group(0) @binding(0)
+// var t_diffuse: texture_2d<f32>;
+// @group(0) @binding(1)
+// var s_diffuse: sampler;
+//
+// @group(1) @binding(0)
+// var<uniform> projection: mat4x4<f32>;
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) tex_coords: vec2<f32>,
+    @location(1) screen_pos: vec2<f32>,
+    @location(2) tint_color: vec4<f32>,
 }
 
-impl<T> CachePool<T> {
-    pub fn get<'a>(&'a mut self, ctor: impl FnOnce() -> T) -> &'a Arc<T> {
-        if self.in_use >= self.items.len() {
-            self.items.push(Arc::new(ctor()));
-        }
-        let i = self.in_use;
-        self.in_use += 1;
-        &self.items[i]
-    }
-
-    pub fn reset(&mut self) {
-        self.in_use = 0;
-    }
+@vertex
+fn vs_main(
+    vertex: ModelVertexData,
+    instance: BasicInstanceData,
+) -> VertexOutput {
+    let model_transform = mat4x4<f32>(
+        instance.transform_1,
+        instance.transform_2,
+        instance.transform_3,
+        instance.transform_4,
+    );
+    var out: VertexOutput;
+    out.tex_coords = instance.subtexture_offset + instance.subtexture_scale * vertex.tex_coords;
+    let model = model_transform * vertex.position;
+    out.clip_position = projection * model;
+    out.screen_pos = model.xy;
+    out.tint_color = instance.tint;
+    return out;
 }
 
-// TODO: I think we could make this hold bind groups + buffers for multiple types by making an
-// UntypedUniformBindGroup and keeping it in a map based on the size?
-
-pub struct BindGroupAllocator<'a, U: UniformData> {
-    display: &'a Display,
-    layout: &'a wgpu::BindGroupLayout,
-    bind_groups: &'a Mutex<CachePool<BindGroup<UniformBuffer<U>>>>,
+fn median(r: f32, g: f32, b: f32) -> f32 {
+    return max(min(r, g), min(max(r, g), b));
 }
 
-impl<'a, U: UniformData + Default> BindGroupAllocator<'a, U> {
-    pub fn get(&self, uniform: &U) -> Arc<wgpu::BindGroup> {
-        let display = self.display;
-        let mut x = self.bind_groups.lock().unwrap();
-        let bg = x.get(|| {
-            BindGroup::new(
-                display.device(),
-                &self.layout,
-                UniformBuffer::<U>::new(display.device(), Default::default()),
-            )
-        });
-        display
-            .queue()
-            .write_buffer(bg.buffer(), 0, bytemuck::bytes_of(&uniform.raw()));
-        bg.bind_group().clone()
-    }
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let msd = textureSample(diffuse_view, diffuse_sampler, in.tex_coords);
+    let sd = median(msd.r, msd.g, msd.b);
+    let w = fwidth(sd) * 0.5;
+    let opacity = smoothstep(0.5 - w, 0.5 + w, sd);
+    // if (opacity == 0.0) {
+    //     discard;
+    // }
+    return vec4(in.tint_color.x, in.tint_color.y, in.tint_color.z, opacity * in.tint_color.w);
 }
+"#;
 
 pub struct PartialRenderPass<'a> {
     display: &'a Display,
@@ -140,220 +175,237 @@ impl PartialRenderPass<'_> {
     }
 }
 
-pub trait BindingSlot {
-    fn slot(&self) -> u32;
-    fn value(&self) -> &Arc<wgpu::BindGroup>;
-}
+pub fn write_scene_draw_calls<T: Transform>(
+    display: &Display,
+    buffer: &wgpu::Buffer,
+    scene: &[ObjectData<T>],
+    draw_non_shadow_casters: bool,
+) -> u32 {
+    let mut draw_offset = 0;
+    let mut draw_calls = 0;
+    let mut n = 0;
+    {
+        let mut buf = display
+            .queue()
+            .write_buffer_with(buffer, 0, NonZero::new(buffer.size()).unwrap())
+            .unwrap();
 
-pub trait Bindings {
-    fn types() -> Vec<BindingType>;
-}
-
-#[derive(Copy, Clone, Hash, Eq, PartialEq)]
-pub enum BindingType {
-    Uniform,
-    Texture { format: wgpu::TextureFormat },
-    Direct(wgpu::ShaderStages, wgpu::BindingType),
-}
-
-impl BindingType {
-    pub fn create_layout(&self, device: &wgpu::Device, name: &str) -> wgpu::BindGroupLayout {
-        let entries = &match *self {
-            BindingType::Uniform => vec![wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-            BindingType::Texture { format } => {
-                let sample_type = format
-                    .sample_type(Some(wgpu::TextureAspect::All), None)
-                    .expect(&format!(
-                        "non-sampleable texture format {:?} used in binding",
-                        format
-                    ));
-                vec![
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            multisampled: false,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            sample_type,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(if format.has_depth_aspect() {
-                            wgpu::SamplerBindingType::Comparison
-                        } else {
-                            match sample_type {
-                                wgpu::TextureSampleType::Float { filterable: false } => {
-                                    wgpu::SamplerBindingType::NonFiltering
-                                }
-                                _ => wgpu::SamplerBindingType::Filtering,
-                            }
-                        }),
-                        count: None,
-                    },
-                ]
-            }
-            BindingType::Direct(visibility, ty) => vec![wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility,
-                ty,
-                count: None,
-            }],
-        };
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            entries,
-            label: Some(name),
-        })
+        for (mesh, group) in &scene
+            .iter()
+            .filter(|i| draw_non_shadow_casters || i.casts_shadow)
+            .group_by(|i| &i.mesh)
+        {
+            let draw_call = DrawIndexedIndirectArgs {
+                base_vertex: mesh.base_vertex,
+                first_index: mesh.index_start,
+                index_count: mesh.index_end - mesh.index_start,
+                first_instance: draw_offset,
+                instance_count: group.count() as u32,
+            };
+            draw_offset += draw_call.instance_count as u32;
+            let b = bytemuck::bytes_of(&draw_call);
+            buf.slice(n..n + b.len()).copy_from_slice(b);
+            n += b.len();
+            draw_calls += 1;
+        }
     }
+    draw_calls
 }
 
 pub struct RenderState {
     pub global_uniforms: UniformBindGroup<GlobalUniforms>,
-    quad_mesh: MeshRef<BasicVertexData>,
-
-    bind_group_layouts: HashMap<BindingType, Arc<wgpu::BindGroupLayout>>,
+    quad_mesh: MeshRef,
 
     instance_storage: InstanceStorage,
-    view_proj_bind_groups: Mutex<CachePool<BindGroup<UniformBuffer<ViewProjectionUniforms>>>>,
 
-    texture_manager: SlotMap<TextureRef, BoundTexture>,
-    default_texture: TextureRef,
+    texture_bind_group_layouts: HashMap<wgpu::TextureFormat, wgpu::BindGroupLayout>,
+    default_texture: BoundTexture,
+    debug_texture: BoundTexture,
 
-    mesh_manager: SlotMap<RawMeshRef, UntypedMesh>,
-    // pub(crate) pipeline_cache: wgpu::PipelineCache,
-    pipelines: SlotMap<RawPipelineRef, wgpu::RenderPipeline>,
-    default_pipeline: PipelineRef<BasicVertexData, BasicInstanceData>,
-    text_pipeline: PipelineRef<BasicVertexData, BasicInstanceData>,
+    scene_verts: Vec<ModelVertexData>,
+    scene_indices: Vec<u16>,
+    scene_vertex_buffer: Option<wgpu::Buffer>,
+    scene_index_buffer: Option<wgpu::Buffer>,
+
+    default_pipeline: Pipeline<ModelVertexData>,
+    text_pipeline: Pipeline<(ModelVertexData, BasicInstanceData)>,
+    wireframe_pipeline: Pipeline<ModelVertexData>,
+    wireframe_cube_vertex_buffer: wgpu::Buffer,
+    wireframe_cube_index_buffer: wgpu::Buffer,
+
+    textures: Vec<Texture>,
+    texture_array: Option<wgpu::BindGroup>,
 }
+
+pub type TextureArray<'a> = TextureBindingArray<'a, 128>;
 
 impl RenderState {
     const MAX_COLOR_ATTACHMENTS: usize = 8;
 
-    pub fn new(
-        display: &Display,
-        default_shader: &wgpu::ShaderModule,
-        text_shader: &wgpu::ShaderModule,
-    ) -> Self {
+    pub fn new(display: &Display) -> Self {
         let device = display.device();
 
-        let global_uniforms = UniformBindGroup::new(
-            device,
-            &BindingType::Uniform.create_layout(device, "global uniform"),
-            UniformBuffer::new(device, Zeroable::zeroed()),
-        );
-        let mesh_manager = SlotMap::with_key();
+        let global_uniforms = create_uniform_bind_group(device, GlobalUniforms::zeroed());
         let instance_storage = InstanceStorage::new(display, 1024);
-        // let pipeline_cache = unsafe {
-        //     device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-        //         label: Some("general pipeline cache"),
-        //         data: None,
-        //         fallback: true,
-        //     })
-        // };
 
-        let mut s = Self {
-            bind_group_layouts: HashMap::default(),
-            texture_manager: SlotMap::with_key(),
-            mesh_manager,
-            pipelines: SlotMap::with_key(),
-            global_uniforms,
-            instance_storage,
-            quad_mesh: Default::default(),
-            view_proj_bind_groups: Default::default(),
-            default_pipeline: Default::default(),
-            text_pipeline: Default::default(),
-            default_texture: Default::default(),
-            // pipeline_cache,
+        let main_texture_bgl = MaterialGroup::create_layout(device, "main texture");
+        let view_proj_uniform_bgl = UniformBuffer::<ViewProjectionUniforms>::create_layout(
+            device,
+            "view proj uniform bg layout",
+        );
+        let default_pipeline = PipelineBuilder::new("default pipeline")
+            .with_bind_group_layouts(vec![&main_texture_bgl, &view_proj_uniform_bgl])
+            .with_immediate_size(std::mem::size_of::<ModelData>() as u32)
+            .build(
+                display.device(),
+                &create_shader_ex!(display, {
+                    name => "default",
+                    src => /* wgsl */ r#"
+                        var<immediate> model_data: ModelData;
+
+                        struct VertexOutput {
+                            @builtin(position) clip_position: vec4<f32>,
+                            @location(0) tex_coords: vec2<f32>,
+                        }
+
+                        @vertex
+                        fn vs_main(
+                            vertex: ModelVertexData,
+                        ) -> VertexOutput {
+                            let model = model_data.transform * vertex.position;
+                            var out: VertexOutput;
+                            out.tex_coords = model_data.uv_offset + model_data.uv_scale * vertex.tex_coords;
+                            out.clip_position = projection * model;
+                            return out;
+                        }
+
+                        @fragment
+                        fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+                            return model_data.tint * textureSample(diffuse_view, diffuse_sampler, in.tex_coords);
+                        }
+                        "#.to_string(),
+                    inputs => ModelVertexData,
+                    defs => [ModelData],
+                    bind_groups => {
+                        diffuse => MaterialGroup,
+                        projection => UniformBuffer<Mat4>,
+                    }
+                }),
+            );
+        let text_pipeline = PipelineBuilder::new("Text Render Pipeline")
+            .with_bind_group_layouts(vec![&main_texture_bgl, &view_proj_uniform_bgl])
+            .build(
+                display.device(),
+                &create_shader_ex!(display, {
+                    name => "text",
+                    src => TEXT_SHADER.to_string(),
+                    inputs => (ModelVertexData, BasicInstanceData),
+                    bind_groups => {
+                        diffuse => MaterialGroup,
+                        projection => UniformBuffer<Mat4>,
+                    }
+                }),
+            );
+        let wireframe_pipeline = create_wireframe_pipeline(display);
+        let wireframe_cube_vertex_buffer =
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("wireframe cube vertices"),
+                usage: wgpu::BufferUsages::VERTEX,
+                contents: bytemuck::cast_slice(&cube::VERTICES[0..12]),
+            });
+        let wireframe_cube_index_buffer =
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("wireframe cube indices"),
+                usage: wgpu::BufferUsages::INDEX,
+                contents: bytemuck::cast_slice(cube::WIREFRAME_INDICES),
+            });
+
+        let mut scene_verts = vec![];
+        let mut scene_indices = vec![];
+        let quad_mesh = MeshRef {
+            base_vertex: 0,
+            index_start: 0,
+            index_end: quad::INDICES.len() as u32,
         };
+        scene_verts.extend_from_slice(&quad::verts(0., 0., 1., 1., (0., 0.), (1., 1.)));
+        scene_indices.extend_from_slice(&quad::INDICES);
 
-        s.default_texture = s.load_texture(
-            display,
-            TextureBuilder::render_target()
-                .with_label("default_texture")
+        let mut textures = vec![];
+
+        let debug_texture = {
+            let t = TextureBuilder::default()
+                .with_label("debug_texture")
+                .with_address_mode(wgpu::AddressMode::Repeat)
                 .from_raw_bytes(
                     display.device(),
                     display.queue(),
-                    &DEFAULT_TEXTURE_DATA,
+                    &DEBUG_TEXTURE_DATA,
                     Point::new(2, 2),
-                ),
-        );
-        s.quad_mesh = s.prepare_mesh(display.device().load_quad_mesh());
-        s.default_pipeline = s
-            .pipeline_builder()
-            .with_label("Default Render Pipeline")
-            .build(display.device(), &default_shader);
-        s.text_pipeline = s
-            .pipeline_builder()
-            .with_label("Text Render Pipeline")
-            .build(display.device(), &text_shader);
-        s
+                );
+            let bgl = display
+                .device()
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some(&format!("texture({:?})", t.format())),
+                    entries: &texture_bgl_entries(t.format()),
+                });
+            textures.push(t.clone());
+            BoundTexture::for_texture(display.device(), &bgl, t)
+        };
+        let default_texture = {
+            let t = TextureBuilder::default()
+                .with_label("default_texture")
+                .with_address_mode(wgpu::AddressMode::Repeat)
+                .from_raw_bytes(
+                    display.device(),
+                    display.queue(),
+                    &[255, 255, 255, 255],
+                    Point::new(1, 1),
+                );
+            let bgl = display
+                .device()
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some(&format!("texture({:?})", t.format())),
+                    entries: &texture_bgl_entries(t.format()),
+                });
+            textures.push(t.clone());
+            BoundTexture::for_texture(display.device(), &bgl, t)
+        };
+
+        Self {
+            global_uniforms,
+            instance_storage,
+            texture_bind_group_layouts: Default::default(),
+            quad_mesh,
+            scene_verts,
+            scene_indices,
+            scene_vertex_buffer: None,
+            scene_index_buffer: None,
+            default_pipeline,
+            text_pipeline,
+            wireframe_pipeline,
+            wireframe_cube_vertex_buffer,
+            wireframe_cube_index_buffer,
+            default_texture,
+            debug_texture,
+            textures,
+            texture_array: None,
+        }
     }
 
-    pub fn bind_group_layout(
-        &mut self,
-        device: &wgpu::Device,
-        binding_type: BindingType,
-    ) -> Arc<wgpu::BindGroupLayout> {
-        self.bind_group_layouts
-            .entry(binding_type)
-            .or_insert_with(|| Arc::new(binding_type.create_layout(device, "TODO")))
-            .clone()
-    }
-
-    pub fn create_bind_group<T: Bindable>(
-        &mut self,
-        device: &wgpu::Device,
-        resource: T,
-    ) -> BindGroup<T> {
-        let layout = self.bind_group_layout(device, resource.binding_type());
-        BindGroup::new(device, &layout, resource)
-    }
-
-    pub fn create_uniform_bind_group<U: UniformData>(
-        &mut self,
-        device: &wgpu::Device,
-        uniform: U,
-    ) -> (UniformBindGroup<U>, Arc<BindGroupLayout>) {
-        let layout = self.bind_group_layout(device, BindingType::Uniform);
-        let resource = UniformBuffer::new(device, uniform);
-        (BindGroup::new(device, &layout, resource), layout)
-    }
-
-    pub fn quad_mesh(&self) -> MeshRef<BasicVertexData> {
+    pub fn quad_mesh(&self) -> MeshRef {
         self.quad_mesh
     }
 
-    pub fn default_pipeline(&self) -> PipelineRef<BasicVertexData, BasicInstanceData> {
-        self.default_pipeline
-    }
-
-    pub fn pipeline_builder<'a>(&'a mut self) -> PipelineBuilder<'a> {
-        PipelineBuilder::new(self)
-    }
-
-    pub(super) fn add_pipeline<V: VertexData, I: InstanceData>(
-        &mut self,
-        key: impl Into<Option<RawPipelineRef>>,
-        pipeline: wgpu::RenderPipeline,
-    ) -> PipelineRef<V, I> {
-        match key.into() {
-            Some(key) => {
-                *self.pipelines.get_mut(key).unwrap() = pipeline;
-                key.into()
-            }
-            None => self.pipelines.insert(pipeline).into(),
-        }
+    pub fn per_frame_update(&mut self, display: &Display, time: f32) {
+        self.global_uniforms.update(
+            display.queue(),
+            GlobalUniforms {
+                time,
+                // XXX: should this be divided by render scale?
+                screen_size: display.size_pixels().as_vec2(), // / RENDER_SCALE,
+                ..Zeroable::zeroed()
+            },
+        );
     }
 
     #[must_use]
@@ -361,9 +413,10 @@ impl RenderState {
         &mut self,
         display: &'a Display,
         name: &str,
-        color_targets: &[RenderTarget],
-        depth_target: Option<RenderTarget>,
-        view_projection: &ViewProjectionUniforms,
+        // TODO: this could be a tuple of typed TextureView's instead, which would allow them to be
+        // different formats with validation on pass outputs?
+        color_targets: &[ColorTarget<'_>],
+        depth_target: Option<&DepthTextureView>,
         pass: impl FnOnce(&mut RenderPass<'_, '_>),
     ) -> PartialRenderPass<'a> {
         self.instance_storage.clear();
@@ -374,44 +427,24 @@ impl RenderState {
                 Self::MAX_COLOR_ATTACHMENTS
             );
         }
-        let bg = {
-            let alloc = BindGroupAllocator {
-                display,
-                layout: &self.bind_group_layout(display.device(), BindingType::Uniform),
-                bind_groups: &self.view_proj_bind_groups,
-            };
-            alloc.get(view_projection)
-        };
 
-        let mut encoder = display.command_encoder();
+        let mut encoder =
+            display
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some(&format!("Render Pass Encoder({name})")),
+                });
         {
-            let color_attachments: [Option<wgpu::RenderPassColorAttachment>;
-                Self::MAX_COLOR_ATTACHMENTS] = std::array::from_fn(|i| {
-                color_targets.get(i).map(|target| {
-                    let view = match target {
-                        RenderTarget::TextureView(view) => *view,
-                        RenderTarget::TextureRef(texture) => &self.get_texture(*texture).view,
-                    };
-                    wgpu::RenderPassColorAttachment {
-                        view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }
-                })
-            });
-            let mut raw_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let color_attachments = color_targets
+                .into_iter()
+                .map(|ct| Some(ct.into_attachment()))
+                .collect::<Vec<_>>();
+            let raw_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(name),
-                color_attachments: &color_attachments[..color_targets.len()],
+                color_attachments: &color_attachments[..],
                 depth_stencil_attachment: depth_target.map(|target| {
-                    let view = match target {
-                        RenderTarget::TextureView(view) => view,
-                        RenderTarget::TextureRef(texture) => &self.get_texture(texture).view,
-                    };
                     wgpu::RenderPassDepthStencilAttachment {
-                        view,
+                        view: target.raw(),
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.0),
                             store: wgpu::StoreOp::Store,
@@ -419,110 +452,102 @@ impl RenderState {
                         stencil_ops: None,
                     }
                 }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
+                ..Default::default()
             });
-            raw_pass.set_bind_group(
-                RenderPass::GLOBAL_UNIFORMS_BIND_GROUP_INDEX,
-                self.global_uniforms.bind_group().deref(),
-                &[],
-            );
-
-            raw_pass.set_bind_group(
-                RenderPass::VIEW_PROJECTION_UNIFORMS_BIND_GROUP_INDEX,
-                bg.deref(),
-                &[],
-            );
-            let default_texture = self.default_texture;
-            let mut render_pass = RenderPass::new(self, display, &mut raw_pass);
-            render_pass.bind_texture(default_texture);
+            let mut render_pass = RenderPass::new(self, display, raw_pass);
             pass(&mut render_pass);
-            render_pass.flush_draw_calls();
         }
         PartialRenderPass { display, encoder }
     }
 
-    pub fn after_frame(&mut self) {
-        self.view_proj_bind_groups.lock().unwrap().reset();
+    pub fn default_texture_bind_group(&self) -> &wgpu::BindGroup {
+        self.default_texture.bind_group()
     }
 
-    pub fn create_offscreen_framebuffer(
-        &mut self,
-        display: &Display,
-        size: Point<u32>,
-        format: impl Into<Option<wgpu::TextureFormat>>,
-    ) -> OffscreenFramebuffer {
-        let format = format
-            .into()
-            .unwrap_or(TextureBuilder::DEFAULT_RENDER_FORMAT);
-        let color = self.load_texture(
-            display,
-            TextureBuilder::labeled("offscreen_color_target")
-                .with_format(format)
-                .with_usage(
-                    wgpu::TextureUsages::COPY_SRC
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                )
-                .build(display.device(), size),
-        );
-        let depth = Some(
-            self.load_texture(
-                display,
-                TextureBuilder::depth()
-                    .with_label("offscreen_depth_target")
-                    .with_usage(
-                        wgpu::TextureUsages::COPY_SRC
-                            | wgpu::TextureUsages::TEXTURE_BINDING
-                            | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    )
-                    .build(display.device(), size),
-            ),
-        );
-        OffscreenFramebuffer {
-            color,
-            depth,
-            size,
-            format,
+    pub fn add_texture(&mut self, t: Texture) -> u32 {
+        if self.textures.len() > 0 {
+            assert_eq!(self.textures[0].format(), t.format());
         }
+        self.textures.push(t);
+        (self.textures.len() - 1) as u32
     }
 
-    pub fn load_texture(&mut self, display: &Display, t: Texture) -> TextureRef {
-        let layout = self.bind_group_layout(display.device(), t.binding_type());
-        self.texture_manager
-            .insert(BoundTexture::new(display.device(), &layout, t))
+    pub fn upload_textures(&mut self, display: &Display) {
+        assert_eq!(self.texture_array, None, "texture array already bound");
+        assert!(self.textures.len() > 0, "no added textures to commit");
+        let ta = BindGroup::new(
+            display.device(),
+            TextureArray::<'_>::new(&self.textures, &self.default_texture.resource),
+        );
+        self.texture_array = Some(ta.bind_group().clone());
     }
 
-    pub fn get_texture(&self, texture: impl Into<Option<TextureRef>>) -> &BoundTexture {
-        self.texture_manager
-            .get(texture.into().unwrap_or(self.default_texture))
-            .unwrap()
+    pub fn texture_array_bind_group(&self) -> &wgpu::BindGroup {
+        self.texture_array
+            .as_ref()
+            .expect("texture array bindgroup not created")
     }
 
-    pub fn replace_texture(&mut self, display: &Display, texture_ref: TextureRef, value: Texture) {
-        let layout = self.bind_group_layout(display.device(), value.binding_type());
-        *self.texture_manager.get_mut(texture_ref).unwrap() =
-            BoundTexture::new(display.device(), &layout, value);
+    pub(super) fn bind_texture(&mut self, display: &Display, t: Texture) -> BoundTexture {
+        let bgl = self
+            .texture_bind_group_layouts
+            .entry(t.format())
+            .or_insert_with(|| {
+                display
+                    .device()
+                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some(&format!("texture({:?})", t.format())),
+                        entries: &texture_bgl_entries(t.format()),
+                    })
+            });
+        BoundTexture::for_texture(display.device(), bgl, t)
     }
 
-    pub fn prepare_mesh<V: VertexData>(&mut self, mesh: Mesh<V>) -> MeshRef<V> {
-        self.mesh_manager.insert(mesh.inner).into()
+    pub fn add_mesh_data(&mut self, vertices: &[ModelVertexData], indices: &[u16]) -> MeshRef {
+        assert!(
+            self.scene_vertex_buffer.is_none() && self.scene_index_buffer.is_none(),
+            "scene mesh buffers already initialized"
+        );
+        let r = MeshRef {
+            base_vertex: self.scene_verts.len() as i32,
+            index_start: self.scene_indices.len() as u32,
+            index_end: (self.scene_indices.len() + indices.len()) as u32,
+        };
+        self.scene_verts.extend_from_slice(&vertices);
+        self.scene_indices.extend_from_slice(&indices);
+        r
     }
 
-    pub fn default_texture(&self) -> TextureRef {
-        self.default_texture
+    pub fn upload_meshes(&mut self, display: &Display) {
+        assert!(
+            self.scene_vertex_buffer.is_none(),
+            "scene vertex buffer already initialized"
+        );
+        self.scene_vertex_buffer = Some(display.device().create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("Vertex Buffer"),
+                contents: bytemuck::cast_slice(&self.scene_verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+        assert!(
+            self.scene_index_buffer.is_none(),
+            "scene index buffer already initialized"
+        );
+        self.scene_index_buffer = Some(display.device().create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("Index Buffer"),
+                contents: bytemuck::cast_slice(&self.scene_indices),
+                usage: wgpu::BufferUsages::INDEX,
+            },
+        ));
     }
 }
 
 pub struct RenderPass<'a, 'p> {
     pub render_state: &'a mut RenderState,
     display: &'p Display,
-    raw_pass: &'p mut wgpu::RenderPass<'p>,
-
-    active_mesh: Option<RawMeshRef>,
-    active_pipeline: Option<RawPipelineRef>,
-    active_texture: Option<TextureRef>,
-    current_draw_range: Range<u32>,
+    raw_pass: wgpu::RenderPass<'p>,
 }
 
 impl<'a, 'p> Deref for RenderPass<'a, 'p> {
@@ -540,156 +565,64 @@ impl<'a, 'p> DerefMut for RenderPass<'a, 'p> {
 }
 
 impl<'a, 'p> RenderPass<'a, 'p> {
-    const TEXTURE_BIND_GROUP_INDEX: u32 = 0;
-    const GLOBAL_UNIFORMS_BIND_GROUP_INDEX: u32 = 1;
-    pub const VIEW_PROJECTION_UNIFORMS_BIND_GROUP_INDEX: u32 = 2;
-
-    pub fn new(
+    fn new(
         render_state: &'a mut RenderState,
         display: &'p Display,
-        raw_pass: &'p mut wgpu::RenderPass<'p>,
+        mut raw_pass: wgpu::RenderPass<'p>,
     ) -> Self {
+        raw_pass.set_vertex_buffer(
+            0,
+            render_state.scene_vertex_buffer.as_ref().unwrap().slice(..),
+        );
+        raw_pass.set_index_buffer(
+            render_state.scene_index_buffer.as_ref().unwrap().slice(..),
+            wgpu::IndexFormat::Uint16,
+        );
         Self {
             display,
             render_state,
             raw_pass,
-            active_mesh: None,
-            active_pipeline: None,
-            active_texture: None,
-            current_draw_range: 0..0,
         }
     }
 
-    pub fn set_active_pipeline<V, I>(&mut self, pipeline: impl Into<Option<PipelineRef<V, I>>>) {
-        self.set_active_pipeline_raw(pipeline.into().map(PipelineRef::raw));
-    }
-
-    pub(super) fn set_active_pipeline_raw(&mut self, raw: Option<RawPipelineRef>) {
-        if raw == self.active_pipeline {
-            return;
-        }
-
-        let p = self
-            .render_state
-            .pipelines
-            .get(raw.unwrap_or(self.render_state.default_pipeline.raw()))
-            .unwrap();
-        self.raw_pass.set_pipeline(p);
-        self.active_pipeline = raw;
-    }
-
-    pub fn set_active_mesh<V: VertexData>(&mut self, mesh: MeshRef<V>) {
-        self.set_active_mesh_raw(mesh.raw());
-    }
-
-    pub(super) fn set_active_mesh_raw(&mut self, raw: RawMeshRef) {
-        self.active_mesh = Some(raw);
-    }
-
-    pub fn bind_texture(&mut self, texture: impl Into<Option<TextureRef>>) {
-        self.raw_pass.set_bind_group(
-            Self::TEXTURE_BIND_GROUP_INDEX,
-            self.render_state
-                .get_texture(texture.into())
-                .bind_group()
-                .deref(),
-            &[],
-        );
-    }
-
-    pub fn bind_texture_data(&mut self, texture_data: &BoundTexture) {
-        self.raw_pass.set_bind_group(
-            Self::TEXTURE_BIND_GROUP_INDEX,
-            texture_data.bind_group().deref(),
-            &[],
-        );
-    }
-
-    pub fn draw_raw_mesh_ex(
-        &mut self,
-        raw_mesh: RawMeshRef,
-        base_vertex: i32,
-        mesh_indices: Option<Range<u32>>,
-        instances: Range<u32>,
-    ) {
-        let mesh = self.render_state.mesh_manager.get(raw_mesh).unwrap();
+    pub fn draw_scene_mesh(&mut self, mesh: MeshRef, instances: Range<u32>) {
         self.raw_pass
-            .set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-        self.raw_pass
-            .set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        self.raw_pass.draw_indexed(
-            mesh_indices.unwrap_or(0..mesh.num_indices),
-            base_vertex,
-            instances,
-        );
+            .draw_indexed(mesh.indices(), mesh.base_vertex, instances);
     }
 
-    pub fn draw_mesh<V: VertexData>(&mut self, mesh: MeshRef<V>) {
-        self.draw_raw_mesh_ex(mesh.raw(), 0, None, 0..1)
+    pub fn set_pipeline<V: VertexInputs>(&mut self, pipeline: &Pipeline<V>) {
+        self.raw_pass.set_pipeline(pipeline.raw());
     }
 
     #[inline]
-    pub fn draw_instance<V: VertexData, I: InstanceData>(
+    pub fn draw_quad<'b>(
         &mut self,
-        instance: &InstanceRenderData<V, I>,
-    ) {
-        let pipeline = instance.pipeline.map(|p| p.raw());
-        if pipeline != self.active_pipeline {
-            self.flush_draw_calls();
-            self.set_active_pipeline_raw(pipeline);
-        }
-        let mesh = instance.mesh.raw();
-        if mesh != self.active_mesh.unwrap_or_default() {
-            self.flush_draw_calls();
-            self.set_active_mesh_raw(mesh);
-        }
-        if instance.texture != self.active_texture {
-            self.flush_draw_calls();
-            self.active_texture = instance.texture;
-            self.bind_texture(instance.texture);
-        }
-        self.current_draw_range.end += 1;
-        self.render_state.instance_storage.add(&instance.instance);
-    }
-
-    #[inline]
-    pub fn draw_quad(&mut self, texture: impl Into<Option<TextureRef>>, transform: impl Transform) {
-        self.draw_quad_ex(texture.into(), transform, Color::WHITE, Rect::default())
-    }
-
-    #[inline]
-    pub fn draw_quad_ex(
-        &mut self,
-        texture: Option<TextureRef>,
+        texture: impl Into<Option<&'b wgpu::BindGroup>>,
         transform: impl Transform,
         c: Color,
         subtexture: Rect,
     ) {
+        let texture = texture
+            .into()
+            .unwrap_or(self.render_state.default_texture_bind_group());
         let transform = transform.as_mat4();
-        self.draw_instance(&InstanceRenderData {
-            mesh: self.render_state.quad_mesh,
-            instance: BasicInstanceData {
+        let mesh = self.render_state.quad_mesh;
+        self.raw_pass
+            .set_pipeline(self.render_state.default_pipeline.raw());
+        self.raw_pass.set_bind_group(0, texture, &[]);
+        self.raw_pass.set_immediates(
+            0,
+            bytemuck::bytes_of(&ModelData {
+                uv_scale: subtexture.dim,
+                uv_offset: subtexture.pos,
+                tint: c.into(),
                 transform,
-                tint: c,
-                subtexture,
-            },
-            texture,
-            pipeline: None,
-        });
-    }
-
-    #[inline]
-    pub fn draw_rect(&mut self, rect: Rect, c: Color, texture: impl Into<Option<TextureRef>>) {
-        self.draw_quad_ex(
-            texture.into(),
-            Transform2D {
-                position: rect.pos,
-                scale: rect.dim,
-                rotation_rad: 0.0,
-            },
-            c,
-            Rect::new(0.0, 0.0, 0.0, 0.0),
+                normal_matrix: Mat4::IDENTITY,
+                material: 1, // default_texture
+                ..Zeroable::zeroed()
+            }),
         );
+        self.draw_scene_mesh(mesh, 0..1);
     }
 
     #[inline]
@@ -700,45 +633,204 @@ impl<'a, 'p> RenderPass<'a, 'p> {
         transform: impl Transform,
         opts: TextDisplayOptions,
     ) {
+        self.raw_pass
+            .set_bind_group(0, font.texture().bind_group(), &[]);
         let m = transform.as_mat4();
+        let p = &self.render_state.text_pipeline.clone();
+        let mut batch = self.draw_instanced_scene(self.render_state.quad_mesh, p);
         for glyph_data in font.layout_text(s.as_ref(), opts.layout) {
             let transform = m * Mat4::from_scale_rotation_translation(
                 glyph_data.bounds.dim.extend(1.0),
                 Quat::IDENTITY,
                 glyph_data.bounds.pos.extend(0.0),
             );
-            self.draw_instance(&InstanceRenderData {
-                instance: BasicInstanceData {
-                    subtexture: glyph_data.subtexture,
-                    tint: opts.color,
-                    transform,
-                    ..Default::default()
-                },
-                mesh: self.render_state.quad_mesh,
-                texture: Some(font.texture()),
-                pipeline: Some(self.render_state.text_pipeline),
+            batch.add(&BasicInstanceData {
+                subtexture: glyph_data.subtexture,
+                tint: opts.color,
+                transform,
+                ..Default::default()
             });
         }
     }
 
-    fn flush_draw_calls(&mut self) {
-        if self.current_draw_range.is_empty() {
-            return;
-        }
-        if self.active_pipeline.is_none() {
-            self.set_active_pipeline_raw(Some(self.render_state.default_pipeline.raw()));
-        }
-        self.render_state
-            .instance_storage
-            .update_buffer(self.display);
+    #[inline]
+    pub fn draw_bounding_box(
+        &mut self,
+        transform: impl Transform,
+        projection: &wgpu::BindGroup,
+        color: Color,
+    ) {
         self.raw_pass
-            .set_vertex_buffer(1, self.render_state.instance_storage.buffer().slice(..));
-        self.draw_raw_mesh_ex(
-            self.active_mesh.expect("no active mesh"),
+            .set_pipeline(self.render_state.wireframe_pipeline.raw());
+        self.raw_pass.set_bind_group(0, projection, &[]);
+        self.raw_pass.set_immediates(
             0,
-            None,
-            self.current_draw_range.clone(),
+            bytemuck::bytes_of(&ModelData {
+                tint: color.into(),
+                transform: transform.as_mat4(),
+                normal_matrix: Mat4::IDENTITY,
+                material: 1,
+                ..Zeroable::zeroed()
+            }),
         );
-        self.current_draw_range.start = self.current_draw_range.end
+        self.raw_pass
+            .set_vertex_buffer(0, self.render_state.wireframe_cube_vertex_buffer.slice(..));
+        self.raw_pass.set_index_buffer(
+            self.render_state.wireframe_cube_index_buffer.slice(..),
+            wgpu::IndexFormat::Uint16,
+        );
+        self.raw_pass
+            .draw_indexed(0..(cube::WIREFRAME_INDICES.len() as u32), 0, 0..1);
     }
+
+    // TODO: we could require I: InstanceInput or something and have that set step mode?
+    // TODO: this doesn't really *need* to set the pipeline, it's mostly enforcing that V and I are
+    // all aligned. Could potentially build the pipeline into the render_pass creation, so that
+    // it's typed from the start (and then only something with (V, I: InstanceInput) would even
+    // implement the instanced drawing functions
+    pub fn draw_instanced_scene<'r, V: VertexInput, I: VertexInput>(
+        &'r mut self,
+        mesh: MeshRef,
+        // TODO: split the association of the pipeline out into another wrapper method on
+        // RenderPass (maybe ::use_pipeline)?
+        pipeline: &Pipeline<(V, I)>,
+    ) -> Batcher<'r, 'p, I> {
+        self.raw_pass.set_pipeline(pipeline.raw());
+        Batcher {
+            display: self.display,
+            render_pass: &mut self.raw_pass,
+            instance_storage: &mut self.render_state.instance_storage,
+            base_vertex: mesh.base_vertex,
+            mesh_indices: mesh.indices(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+pub struct Batcher<'r, 'y: 'r, I: VertexInput> {
+    display: &'y Display,
+    instance_storage: &'r mut InstanceStorage,
+    render_pass: &'r mut wgpu::RenderPass<'y>,
+    base_vertex: i32,
+    mesh_indices: Range<u32>,
+    _marker: PhantomData<I>,
+}
+
+impl<'r, 'y: 'r, I: VertexInput> Batcher<'r, 'y, I> {
+    pub fn add(&mut self, instance: &I) {
+        self.instance_storage.add(instance);
+    }
+
+    fn flush(&mut self) {
+        let buf = self.instance_storage.update_buffer(self.display).clone();
+        // NOTE: this has to be done once we know the size of the buffer
+        self.render_pass.set_vertex_buffer(1, buf.slice(..));
+        let draw_range = self.instance_storage.draw_range.clone();
+        // move draw range cursor to the end
+        self.instance_storage.draw_range.start = draw_range.end;
+        self.render_pass
+            .draw_indexed(self.mesh_indices.clone(), self.base_vertex, draw_range);
+    }
+}
+
+impl<'r, 'y: 'r, I: VertexInput> Drop for Batcher<'r, 'y, I> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+fn create_wireframe_pipeline(display: &Display) -> Pipeline<ModelVertexData> {
+    let device = display.device();
+    let bgl = UniformBuffer::<ViewProjectionUniforms>::create_layout(
+        device,
+        "view proj uniform bg layout",
+    );
+    let shader = create_shader_ex!(display, {
+        name => "default",
+        src => /* wgsl */ r#"
+        var<immediate> model_data: ModelData;
+
+        struct VertexOutput {
+            @builtin(position) clip_position: vec4<f32>,
+        }
+
+        @vertex
+        fn vs_main(
+            vertex: ModelVertexData,
+        ) -> VertexOutput {
+            let model = model_data.transform * vertex.position;
+            var out: VertexOutput;
+            out.clip_position = view_proj_uniforms.projection * view_proj_uniforms.view * model;
+            return out;
+        }
+
+        @fragment
+        fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+            return model_data.tint;
+        }
+        "#.to_string(),
+        inputs => ModelVertexData,
+        defs => [ModelData],
+        bind_groups => {
+            view_proj_uniforms => UniformBuffer<ViewProjectionUniforms>,
+        }
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("wireframe pipeline layout"),
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: std::mem::size_of::<ModelData>() as u32,
+    });
+    let vertex_buffer_layouts = ModelVertexData::vertex_buffer_layouts();
+    let raw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("wireframe pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &vertex_buffer_layouts
+                .iter()
+                .map(|b| b.to_wgpu())
+                .collect::<Vec<_>>(),
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: TextureBuilder::DEFAULT_RENDER_FORMAT,
+                blend: Some(PipelineBuilder::DEFAULT_BLEND),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Cw,
+            cull_mode: None,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            // Requires Features::DEPTH_CLIP_CONTROL
+            unclipped_depth: true,
+            // Requires Features::CONSERVATIVE_RASTERIZATION
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: TextureBuilder::DEFAULT_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState {
+                ..Default::default()
+            },
+        }),
+        multisample: wgpu::MultisampleState {
+            count: 1,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+    // self.state.add_pipeline(self.key, pipeline)
+    Pipeline::from(raw)
 }

@@ -1,11 +1,11 @@
 use std::{ops::Deref, sync::Arc};
 
 use super::texture::{Texture, TextureBuilder};
-use crate::geom::Point;
+use crate::{geom::Point, renderer::bindings::DepthTextureView};
 
 use glam::{vec3, Mat4, Quat, Vec2};
 use image::ImageResult;
-use winit::{dpi::PhysicalSize, window::Window};
+use winit::{dpi::PhysicalSize, event_loop::OwnedDisplayHandle, window::Window};
 
 #[derive(Debug, Clone, Copy)]
 pub enum ScalingMode {
@@ -44,15 +44,24 @@ impl Drop for BufferUnmapper<'_> {
 }
 
 pub struct MappedBufferView<'a> {
-    buffer_view: wgpu::BufferView<'a>,
+    buffer_view: wgpu::BufferView,
     _buffer: BufferUnmapper<'a>,
 }
 
 impl<'a> Deref for MappedBufferView<'a> {
-    type Target = wgpu::BufferView<'a>;
+    type Target = wgpu::BufferView;
 
     fn deref(&self) -> &Self::Target {
         &self.buffer_view
+    }
+}
+
+#[derive(Debug)]
+pub struct DisplaySurfaceError(wgpu::CurrentSurfaceTexture);
+
+impl DisplaySurfaceError {
+    pub fn inner(self) -> wgpu::CurrentSurfaceTexture {
+        self.0
     }
 }
 
@@ -61,7 +70,7 @@ pub struct Display {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    depth_texture: Texture,
+    depth_texture_view: DepthTextureView,
     // The window must be declared after the surface so
     // it gets dropped after it as the surface contains
     // unsafe references to the window's resources.
@@ -71,15 +80,16 @@ pub struct Display {
 }
 
 impl Display {
-    pub async fn from_window(window: Window) -> Self {
+    pub async fn from_window(window: Window, display_handle: OwnedDisplayHandle) -> Self {
         let size = window.inner_size();
         let window = Arc::new(window);
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            flags: wgpu::InstanceFlags::from_build_config(),
-            dx12_shader_compiler: Default::default(),
-            gles_minor_version: wgpu::Gles3MinorVersion::Automatic,
+            backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::VULKAN),
+            flags: wgpu::InstanceFlags::from_env_or_default(),
+            memory_budget_thresholds: Default::default(),
+            backend_options: Default::default(),
+            display: Some(Box::new(display_handle)),
         });
 
         // The surface needs to live as long as the window that created it.
@@ -96,26 +106,33 @@ impl Display {
             .unwrap();
 
         let (device, queue) = adapter
-            .request_device(
-                &wgpu::DeviceDescriptor {
-                    label: None,
-                    required_features: wgpu::Features::POLYGON_MODE_LINE
-                        | wgpu::Features::CLEAR_TEXTURE
-                        | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER,
-                    // WebGL doesn't support all of wgpu's features, so if
-                    // we're building for the web we'll have to disable some.
-                    required_limits: if cfg!(target_arch = "wasm32") {
-                        wgpu::Limits::downlevel_webgl2_defaults()
-                    } else {
-                        wgpu::Limits {
-                            max_bind_groups: 6,
-                            ..wgpu::Limits::default()
-                        }
-                    },
-                    memory_hints: wgpu::MemoryHints::Performance,
+            .request_device(&wgpu::DeviceDescriptor {
+                label: None,
+                required_features: wgpu::Features::POLYGON_MODE_LINE
+                    | wgpu::Features::CLEAR_TEXTURE
+                    | wgpu::Features::TEXTURE_BINDING_ARRAY
+                    | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+                    | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
+                    | wgpu::Features::DEPTH_CLIP_CONTROL
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                    | wgpu::Features::IMMEDIATES,
+                // WebGL doesn't support all of wgpu's features, so if
+                // we're building for the web we'll have to disable some.
+                required_limits: if cfg!(target_arch = "wasm32") {
+                    wgpu::Limits::downlevel_webgl2_defaults()
+                } else {
+                    wgpu::Limits {
+                        max_bind_groups: 6,
+                        max_immediate_size: 256,
+                        max_binding_array_elements_per_shader_stage: 500_000,
+                        max_binding_array_sampler_elements_per_shader_stage: 1_000,
+                        ..wgpu::Limits::default()
+                    }
                 },
-                None,
-            )
+                memory_hints: wgpu::MemoryHints::Performance,
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                trace: wgpu::Trace::Off,
+            })
             .await
             .unwrap();
 
@@ -145,7 +162,7 @@ impl Display {
             surface,
             device,
             queue,
-            depth_texture,
+            depth_texture_view: depth_texture.view.into(),
             window,
             staging_buffer: None,
         }
@@ -163,9 +180,10 @@ impl Display {
             self.config.width = new_size.width;
             self.config.height = new_size.height;
             self.surface.configure(&self.device, &self.config);
-            self.depth_texture = TextureBuilder::depth()
+            let t = TextureBuilder::depth()
                 .with_label("display_depth_texture")
                 .build(self.device(), Point::new(new_size.width, new_size.height));
+            self.depth_texture_view = t.view.into();
         }
     }
 
@@ -185,8 +203,15 @@ impl Display {
         self.config.format
     }
 
-    fn output_texture(&self) -> Result<wgpu::SurfaceTexture, wgpu::SurfaceError> {
-        self.surface.get_current_texture()
+    fn output_texture(&self) -> Result<wgpu::SurfaceTexture, DisplaySurfaceError> {
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) => Ok(t),
+            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                self.surface.configure(&self.device, &self.config);
+                Ok(t)
+            }
+            e => Err(DisplaySurfaceError(e)),
+        }
     }
 
     pub fn size_pixels(&self) -> Point<u32> {
@@ -196,11 +221,11 @@ impl Display {
         }
     }
 
-    pub fn depth_texture(&self) -> &Texture {
-        &self.depth_texture
+    pub fn depth_texture_view(&self) -> &DepthTextureView {
+        &self.depth_texture_view
     }
 
-    pub fn view(&self) -> Result<DisplayView, wgpu::SurfaceError> {
+    pub fn view(&self) -> Result<DisplayView<'_>, DisplaySurfaceError> {
         let output_texture = self.output_texture()?;
         let view = output_texture
             .texture
@@ -212,22 +237,15 @@ impl Display {
         })
     }
 
-    pub fn command_encoder(&self) -> wgpu::CommandEncoder {
-        self.device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            })
-    }
-
     pub fn depth_format(&self) -> wgpu::TextureFormat {
         TextureBuilder::DEFAULT_DEPTH_FORMAT
     }
 
-    pub fn read_texture_data<'a>(&'a mut self, texture: &Texture) -> MappedBufferView<'a> {
-        let dim = texture.size_pixels();
+    pub fn read_texture_data<'a>(&'a mut self, texture: &wgpu::Texture) -> MappedBufferView<'a> {
+        let dim = texture.size();
         let block_size = texture.format().block_copy_size(None).unwrap();
-        let bytes_per_row = dim.x * block_size;
-        let total_size = (dim.y * bytes_per_row) as u64;
+        let bytes_per_row = dim.width * block_size;
+        let total_size = (dim.height * bytes_per_row) as u64;
 
         if let Some(buf) = &self.staging_buffer {
             if buf.size() < total_size {
@@ -244,21 +262,23 @@ impl Display {
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            texture.texture.as_image_copy(),
-            wgpu::ImageCopyBuffer {
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
                 buffer,
-                layout: wgpu::ImageDataLayout {
+                layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(dim.y),
+                    rows_per_image: Some(dim.height),
                 },
             },
-            texture.texture.size(),
+            texture.size(),
         );
         self.queue.submit([enc.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |res| res.expect("buffer map failed"));
-        self.device.poll(wgpu::Maintain::wait()).panic_on_timeout();
+        if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            panic!("device poll failed: {:?}", e);
+        }
         MappedBufferView {
             _buffer: BufferUnmapper(buffer),
             buffer_view: slice.get_mapped_range(),

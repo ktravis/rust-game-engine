@@ -1,4 +1,3 @@
-use wgpu::include_wgsl;
 use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, Size},
@@ -10,7 +9,7 @@ use winit::{
 
 use crate::{
     input::{AnalogInput, ControlSet, InputManager, Key, MouseButton},
-    renderer::{egui::EguiRenderer, Display, RenderState},
+    renderer::{egui::EguiRenderer, Display, DisplaySurfaceError, RenderState},
     time::FrameTiming,
 };
 
@@ -135,7 +134,10 @@ impl<A: AppState> ApplicationHandler for App<A> {
                 .create_window(Window::default_attributes().with_inner_size(self.size))
                 .unwrap();
 
-            let display = pollster::block_on(Display::from_window(window));
+            let display = pollster::block_on(Display::from_window(
+                window,
+                event_loop.owned_display_handle(),
+            ));
             let render_state = A::init_render_state(&display);
             let mut ctx = Context::new(display, render_state);
             let app_state = A::new(&mut ctx);
@@ -177,6 +179,8 @@ impl<A: AppState> ApplicationHandler for App<A> {
             // WindowEvent::ScaleFactorChanged { scale_factor, .. } => {}
             WindowEvent::RedrawRequested => {
                 ctx.frame_timing.update();
+                ctx.render_state
+                    .per_frame_update(&ctx.display, ctx.frame_timing.time());
                 if !state.update(ctx) {
                     event_loop.exit();
                     return;
@@ -184,20 +188,20 @@ impl<A: AppState> ApplicationHandler for App<A> {
                 // Do this after the frame is done updating, so we can clear state and update controls for the next frame.
                 ctx.input.end_frame_update();
 
-                match state.render(ctx) {
-                    Ok(_) => {}
-                    // Reconfigure the surface if it's lost or outdated
-                    Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                        ctx.display.reconfigure();
+                let _ = state.render(ctx).map_err(|e| {
+                    match e.inner() {
+                        wgpu::CurrentSurfaceTexture::Success(_)
+                        | wgpu::CurrentSurfaceTexture::Suboptimal(_)
+                        | wgpu::CurrentSurfaceTexture::Occluded => {}
+                        // Reconfigure the surface if it's lost or outdated
+                        wgpu::CurrentSurfaceTexture::Outdated
+                        | wgpu::CurrentSurfaceTexture::Lost => {
+                            ctx.display.reconfigure();
+                        }
+                        wgpu::CurrentSurfaceTexture::Timeout => log::warn!("Surface timeout"),
+                        e => log::warn!("Surface error: {e:?}"),
                     }
-                    // The system is out of memory, we should probably quit
-                    Err(wgpu::SurfaceError::OutOfMemory) => {
-                        log::error!("Out of memory?!");
-                        event_loop.exit();
-                    }
-                    Err(wgpu::SurfaceError::Timeout) => log::warn!("Surface timeout"),
-                }
-                ctx.render_state.after_frame();
+                });
                 ctx.display.window().request_redraw();
             }
             _ => {}
@@ -210,18 +214,10 @@ pub trait AppState {
 
     fn new(ctx: &mut Context<Self::Controls>) -> Self;
     fn update(&mut self, ctx: &mut Context<Self::Controls>) -> bool;
-    fn render(&mut self, ctx: &mut Context<Self::Controls>) -> Result<(), wgpu::SurfaceError>;
+    fn render(&mut self, ctx: &mut Context<Self::Controls>) -> Result<(), DisplaySurfaceError>;
     fn destroy(&mut self, _ctx: &mut Context<Self::Controls>) {}
 
     fn init_render_state(display: &Display) -> RenderState {
-        RenderState::new(
-            display,
-            &display
-                .device()
-                .create_shader_module(include_wgsl!("../res/shaders/flat.wgsl")),
-            &display
-                .device()
-                .create_shader_module(include_wgsl!("../res/shaders/text.wgsl")),
-        )
+        RenderState::new(display)
     }
 }

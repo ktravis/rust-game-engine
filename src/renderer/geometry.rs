@@ -1,27 +1,91 @@
-use std::sync::Arc;
-
+use bytemuck::Zeroable;
+use glam::Mat4;
 use wgpu::TextureUsages;
 
-use crate::geom::{ModelVertexData, Point};
-
-use super::{
-    instance::InstanceRenderData, shaders, state::ViewProjectionUniforms, Display,
-    InstanceDataWithNormalMatrix, PipelineBuilder, PipelineRef, RenderState, RenderTarget, Texture,
-    TextureBuilder, TextureRef,
+use crate::{
+    create_shader_ex, define_bind_group,
+    geom::{ModelVertexData, Point},
+    renderer::{
+        bindings::{
+            create_uniform_bind_group, BindGroup, Bindable, DepthTextureView, MaterialGroup,
+            NonFilteringSampler, TextureView, UniformBindGroup, UniformBuffer,
+            ViewProjectionUniforms,
+        },
+        instance::InstanceDataWithNormalMatrix,
+        state::{ColorTarget, ModelData},
+    },
 };
 
+use super::{
+    instance::InstanceRenderData, Display, Pipeline, PipelineBuilder, RenderState, TextureBuilder,
+};
+
+const GEOMETRY_SHADER: &'static str = /* wgsl */
+    r#"
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) tex_coords: vec2<f32>,
+    @location(1) view_pos: vec4<f32>,
+    @location(2) view_space_normal: vec3<f32>,
+    @location(3) tint_color: vec4<f32>,
+}
+
+var<immediate> model_data: ModelData;
+
+@vertex
+fn vs_main(
+    vertex: ModelVertexData,
+) -> VertexOutput {
+    var out: VertexOutput;
+    out.tex_coords = model_data.uv_offset + model_data.uv_scale * vertex.tex_coords;
+    let model_view = (view_proj_uniforms.view * model_data.transform);
+    let model_view_pos = model_view * vertex.position;
+    out.clip_position = view_proj_uniforms.projection * model_view_pos;
+    out.view_space_normal = normalize(model_data.normal_matrix * vec4f(vertex.normal, 1.0)).xyz;
+    out.view_pos = model_view_pos;
+    out.tint_color = model_data.tint;
+    return out;
+}
+
+struct FragmentOutput {
+    @location(0)
+    g_position: vec4<f32>,
+    @location(1)
+    g_normal: vec4<f32>,
+    @location(2)
+    g_albedo_spec: vec4<f32>,
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> FragmentOutput {
+    var out: FragmentOutput;
+    out.g_position = in.view_pos;
+    out.g_normal = vec4(normalize(in.view_space_normal), 0.0);
+    out.g_albedo_spec = in.tint_color * textureSample(diffuse_view, diffuse_sampler, in.tex_coords);
+    return out;
+}
+"#;
+
+define_bind_group! {
+    pub GeometryBuffers {
+        position_view: TextureView<f32, 2, false>,
+        position_sampler: NonFilteringSampler,
+        normal_view: TextureView<f32, 2, false>,
+        normal_sampler: NonFilteringSampler,
+        albedo_spec_view: TextureView<f32, 2, false>,
+        albedo_spec_sampler: NonFilteringSampler,
+    }
+}
+
 pub struct GeometryPass {
-    pipeline: PipelineRef<ModelVertexData, InstanceDataWithNormalMatrix>,
-    pub g_position: TextureRef,
-    pub g_normal: TextureRef,
-    pub g_albedo_specular: TextureRef,
-    depth_target: Texture,
-    bind_group: Arc<wgpu::BindGroup>,
-    bind_group_layout: wgpu::BindGroupLayout,
+    pipeline: Pipeline<ModelVertexData>,
+    depth_target_view: DepthTextureView,
+    bind_group: BindGroup<GeometryBuffers>,
+    view_proj_bind_group: UniformBindGroup<ViewProjectionUniforms>,
 }
 
 impl GeometryPass {
-    pub fn new(state: &mut RenderState, display: &Display, size: Point<u32>) -> Self {
+    pub fn new(display: &Display, size: Point<u32>) -> Self {
         let g_position = TextureBuilder::render_target()
             .with_label("g_position")
             .with_format(wgpu::TextureFormat::Rgba32Float)
@@ -43,9 +107,12 @@ impl GeometryPass {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             )
             .build(display.device(), size);
-        let pipeline = state
-            .pipeline_builder()
-            .with_label("Geometry Pass Pipeline")
+        let main_texture_bgl = MaterialGroup::create_layout(display.device(), "main texture");
+        let view_proj_uniform_bgl = UniformBuffer::<ViewProjectionUniforms>::create_layout(
+            display.device(),
+            "view proj uniform bg layout",
+        );
+        let pipeline = PipelineBuilder::new("Geometry Pass Pipeline")
             .with_color_target_states(vec![
                 Some(wgpu::ColorTargetState {
                     format: g_position.format(),
@@ -65,154 +132,54 @@ impl GeometryPass {
             ])
             .with_depth_stencil_state(Some(wgpu::DepthStencilState {
                 format: depth_target.format(),
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::LessEqual,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }))
+            .with_bind_group_layouts(vec![
+                &main_texture_bgl,
+                &GeometryBuffers::create_layout(display.device(), "geometry buffers"),
+                &view_proj_uniform_bgl,
+            ])
+            .with_immediate_size(std::mem::size_of::<ModelData>() as u32)
             .build(
                 display.device(),
-                &display
-                    .device()
-                    .create_shader_module(shaders::geometry::DESCRIPTOR),
+                &create_shader_ex!(display, {
+                    name => "geometry",
+                    src => GEOMETRY_SHADER.to_string(),
+                    inputs => ModelVertexData,
+                    defs => [ModelData],
+                    bind_groups => {
+                        diffuse => MaterialGroup,
+                        g => GeometryBuffers,
+                        view_proj_uniforms => UniformBuffer<ViewProjectionUniforms>,
+                    }
+                }),
             );
-        let bind_group_layout =
-            display
-                .device()
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    entries: &[
-                        // g_position
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                multisampled: false,
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 1,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                            count: None,
-                        },
-                        // g_normal
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 2,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                multisampled: false,
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 3,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                            count: None,
-                        },
-                        // g_albedo_specular
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 4,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                multisampled: false,
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 5,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                            count: None,
-                        },
-                        // g_depth
-                        // wgpu::BindGroupLayoutEntry {
-                        //     binding: 6,
-                        //     visibility: wgpu::ShaderStages::FRAGMENT,
-                        //     ty: wgpu::BindingType::Texture {
-                        //         multisampled: false,
-                        //         view_dimension: wgpu::TextureViewDimension::D2,
-                        //         sample_type: wgpu::TextureSampleType::Depth,
-                        //     },
-                        //     count: None,
-                        // },
-                        // wgpu::BindGroupLayoutEntry {
-                        //     binding: 7,
-                        //     visibility: wgpu::ShaderStages::FRAGMENT,
-                        //     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                        //     count: None,
-                        // },
-                    ],
-                    label: Some("geometry bind group layout"),
-                });
-        let bind_group = display
-            .device()
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("lighting bind group"),
-                layout: &bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&g_position.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&g_position.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&g_normal.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&g_normal.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&g_albedo_specular.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::Sampler(&g_albedo_specular.sampler),
-                    },
-                    // wgpu::BindGroupEntry {
-                    //     binding: 6,
-                    //     resource: wgpu::BindingResource::TextureView(&depth_target.view),
-                    // },
-                    // wgpu::BindGroupEntry {
-                    //     binding: 7,
-                    //     resource: wgpu::BindingResource::Sampler(&depth_target.sampler),
-                    // },
-                ],
-            })
-            .into();
-        let g_position = state.load_texture(display, g_position);
-        let g_normal = state.load_texture(display, g_normal);
-        let g_albedo_specular = state.load_texture(display, g_albedo_specular);
+        let bind_group = BindGroup::new(
+            display.device(),
+            GeometryBuffers {
+                position_view: g_position.view.into(),
+                position_sampler: g_position.sampler.into(),
+                normal_view: g_normal.view.into(),
+                normal_sampler: g_normal.sampler.into(),
+                albedo_spec_view: g_albedo_specular.view.into(),
+                albedo_spec_sampler: g_albedo_specular.sampler.into(),
+            },
+        );
+        let view_proj_bind_group =
+            create_uniform_bind_group(display.device(), ViewProjectionUniforms::default());
         Self {
             pipeline,
-            g_position,
-            g_normal,
-            g_albedo_specular,
-            depth_target,
+            depth_target_view: DepthTextureView::from(depth_target.view),
             bind_group,
-            bind_group_layout,
+            view_proj_bind_group,
         }
     }
 
-    pub fn bind_group(&self) -> &Arc<wgpu::BindGroup> {
+    pub fn bind_group(&self) -> &BindGroup<GeometryBuffers> {
         &self.bind_group
-    }
-
-    pub fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.bind_group_layout
     }
 
     pub fn run(
@@ -220,25 +187,47 @@ impl GeometryPass {
         state: &mut RenderState,
         display: &Display,
         view_projection: &ViewProjectionUniforms,
-        scene: &[InstanceRenderData<ModelVertexData, InstanceDataWithNormalMatrix>],
+        scene: &[InstanceRenderData<InstanceDataWithNormalMatrix>],
     ) {
+        self.view_proj_bind_group
+            .update(display.queue(), *view_projection);
         state
             .render_pass(
                 &display,
                 "Geometry Pass",
                 &[
-                    RenderTarget::TextureRef(self.g_position),
-                    RenderTarget::TextureRef(self.g_normal),
-                    RenderTarget::TextureRef(self.g_albedo_specular),
+                    ColorTarget::from(self.bind_group.position_view.raw()),
+                    ColorTarget::from(self.bind_group.normal_view.raw()),
+                    ColorTarget::from(self.bind_group.albedo_spec_view.raw()),
                 ],
-                Some(RenderTarget::TextureView(&self.depth_target.view)),
-                view_projection,
+                Some(&self.depth_target_view),
                 |r| {
+                    r.set_pipeline(&self.pipeline);
+                    let default_texture = r.render_state.default_texture_bind_group().clone();
+                    r.set_bind_group(0, &default_texture, &[]);
+                    r.set_bind_group(1, self.view_proj_bind_group.bind_group(), &[]);
                     for render_data in scene {
-                        r.draw_instance(&InstanceRenderData {
-                            pipeline: Some(self.pipeline),
-                            ..*render_data
-                        });
+                        let tex = default_texture.clone();
+                        // TODO: update for bindless textures
+                        // let tex = if let Some(t) = render_data.texture {
+                        //     r.render_state.get_texture(t).clone()
+                        // } else {
+                        //     default_texture.clone()
+                        // };
+                        r.set_bind_group(0, &tex, &[]);
+                        r.set_immediates(
+                            0,
+                            bytemuck::bytes_of(&ModelData {
+                                uv_scale: render_data.subtexture.dim,
+                                uv_offset: render_data.subtexture.pos,
+                                tint: render_data.tint.into(),
+                                transform: render_data.transform,
+                                normal_matrix: Mat4::from_mat3(render_data.normal_matrix),
+                                material: render_data.material,
+                                ..Zeroable::zeroed()
+                            }),
+                        );
+                        r.draw_scene_mesh(render_data.mesh.clone(), 0..1);
                     }
                 },
             )
