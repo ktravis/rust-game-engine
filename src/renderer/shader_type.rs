@@ -463,7 +463,7 @@ macro_rules! create_shader_ex {
                 u.insert(d.clone());
                 !seen
             }).collect::<Vec<_>>().join("\n");
-            let mut i = 0;
+            let mut _i = 0;
             $display
                 .device()
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -472,8 +472,8 @@ macro_rules! create_shader_ex {
                         <$inputs as ::rust_game_engine::renderer::shader_type::VertexInputs>::definition(),
                         definitions,
                         $({
-                            i += 1;
-                            let s = <$btype as ::rust_game_engine::renderer::bindings::Bindable>::shader_bindings(stringify!($bname), i-1, &mut 0);
+                            _i += 1;
+                            let s = <$btype as ::rust_game_engine::renderer::bindings::Bindable>::shader_bindings(stringify!($bname), _i-1, &mut 0);
                             s
                         },)*
                         $src,

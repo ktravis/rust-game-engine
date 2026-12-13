@@ -2,6 +2,8 @@ use std::ops::DerefMut;
 
 use glam::{vec2, vec3, Mat3, Mat4};
 use itertools::Itertools;
+use rust_game_engine::renderer::bindings::BindGroup;
+use rust_game_engine::renderer::cube_texture::EnvironmentMapGroup;
 use rust_game_engine::renderer::hdr::HdrPass;
 use rust_game_engine::renderer::state::BoundTexture;
 use winit::dpi::PhysicalSize;
@@ -79,6 +81,7 @@ struct State {
     hdr_screen_buffer: BoundTexture,
     proj_matrix_bind_group: UniformBindGroup<Mat4>,
     instance_storage: InstanceStorage,
+    env_map: BindGroup<EnvironmentMapGroup>,
 
     // "game" state
     camera: Camera,
@@ -263,6 +266,22 @@ impl AppState for State {
 
         let instance_storage = InstanceStorage::new(&ctx.display, 512);
 
+        let env_map = {
+            let t = ctx.render_state.hdr_loader.from_equirectangular_bytes(
+                &ctx.display,
+                include_bytes!("../../../res/images/pure-sky.hdr"),
+                1080,
+                Some("environment map"),
+            );
+            BindGroup::new(
+                ctx.display.device(),
+                EnvironmentMapGroup {
+                    view: t.view.into(),
+                    sampler: t.sampler.into(),
+                },
+            )
+        };
+
         Self {
             asset_manager,
             crate_texture,
@@ -319,6 +338,7 @@ impl AppState for State {
             show_light_volumes: true,
             proj_matrix_bind_group,
             instance_storage,
+            env_map,
         }
     }
 
@@ -540,6 +560,7 @@ impl AppState for State {
             &self.hdr_screen_buffer.resource.view,
             occlusion_map.clone(),
             self.instance_storage.buffer(),
+            Some(&self.env_map),
         );
 
         self.proj_matrix_bind_group

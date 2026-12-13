@@ -14,6 +14,7 @@ pub struct TextureBuilder<'a> {
     usage: Option<wgpu::TextureUsages>,
     layers: Option<u32>,
     sampler_border_color: Option<wgpu::SamplerBorderColor>,
+    view_dimension: Option<wgpu::TextureViewDimension>,
     // TODO: more
 }
 
@@ -98,6 +99,13 @@ impl<'a> TextureBuilder<'a> {
     pub fn with_compare_func(self, compare_func: Option<wgpu::CompareFunction>) -> Self {
         Self {
             compare_func,
+            ..self
+        }
+    }
+
+    pub fn with_view_dimension(self, view_dimension: wgpu::TextureViewDimension) -> Self {
+        Self {
+            view_dimension: Some(view_dimension),
             ..self
         }
     }
@@ -188,7 +196,10 @@ impl<'a> TextureBuilder<'a> {
             view_formats: &view_formats,
         });
 
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: self.view_dimension,
+            ..Default::default()
+        });
 
         let address_mode = self.address_mode.unwrap_or(Self::DEFAULT_ADDRESS_MODE);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {

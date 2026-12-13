@@ -49,6 +49,7 @@ pub struct ViewProjectionUniforms {
     #[skip]
     pub _pad_camera_pos: [u8; 4u32 as usize],
     pub inverse_view: Mat4,
+    pub inverse_projection: Mat4,
 }
 
 impl ViewProjectionUniforms {
@@ -60,10 +61,12 @@ impl ViewProjectionUniforms {
                 .length_squared()
                 < 0.000001
         );
+        let projection = camera.perspective_matrix();
         Self {
             view,
             inverse_view: view.inverse(),
-            projection: camera.perspective_matrix(),
+            inverse_projection: projection.inverse(),
+            projection,
             camera_pos: camera.position(),
             ..Default::default()
         }
@@ -82,7 +85,7 @@ impl Default for ViewProjectionUniforms {
     }
 }
 
-fn binding_annotations(group_index: u32, binding_offset: &mut u32) -> String {
+pub(super) fn binding_annotations(group_index: u32, binding_offset: &mut u32) -> String {
     let s = format!("@group({group_index}) @binding({})", *binding_offset);
     *binding_offset += 1;
     s

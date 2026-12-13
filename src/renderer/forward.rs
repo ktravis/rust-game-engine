@@ -1,5 +1,4 @@
 use glam::Vec3;
-use wgpu::TextureUsages;
 
 use crate::{
     create_shader_ex, define_bind_group,
@@ -10,9 +9,10 @@ use crate::{
             DepthTextureArrayView, DepthTextureView, MaterialGroup, TextureBindingArray,
             TextureSampler, UniformBindGroup, UniformBuffer,
         },
+        cube_texture::EnvironmentMapGroup,
         instance::{InstanceDataWithNormalMatrix, ObjectData},
         shader_type::GlobalUniforms,
-        state::{write_scene_draw_calls, BoundTexture, ColorTarget, TextureArray},
+        state::{write_scene_draw_calls, ColorTarget, TextureArray},
     },
     transform::Transform,
 };
@@ -280,35 +280,47 @@ impl ForwardGeometryPass {
                 blend: Some(PipelineBuilder::DEFAULT_BLEND),
                 write_mask: wgpu::ColorWrites::ALL,
             })])
+                .with_cull_mode(None)
             .with_depth_stencil_state(None)
-            .with_bind_group_layouts(vec![&view_proj_uniform_bgl, lighting_group.layout()])
+            .with_bind_group_layouts(vec![&view_proj_uniform_bgl, &EnvironmentMapGroup::create_layout(display.device(), "env map group layout")])
             .build(
                 display.device(),
                 &create_shader_ex!(display, {
                     name => "skybox",
                     src => /* wgsl */ r#"
                         struct VertexOutput {
-                            @builtin(position) clip_position: vec4<f32>,
+                            @builtin(position) frag_position: vec4<f32>,
+                            @location(0) clip_position: vec4<f32>,
                         }
 
                         @vertex
                         fn vs_main(
-                            vertex: ModelVertexData,
+                            @builtin(vertex_index) id: u32,
                         ) -> VertexOutput {
+                            let uv = vec2<f32>(vec2<u32>(
+                                id & 1u,
+                                (id >> 1u) & 1u,
+                            ));
                             var out: VertexOutput;
-                            out.clip_position = vec4(2.0 * (vertex.position.xy - vec2(0.5, 0.5)), 0.0, 1.0);
+                            out.clip_position = vec4(uv * 4.0 - 1.0, 1.0, 1.0);
+                            out.frag_position = vec4(uv * 4.0 - 1.0, 1.0, 1.0);
                             return out;
                         }
 
                         @fragment
                         fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-                            return vec4(lighting_group_skybox_color, 1.0);
+                            let view_pos_homogeneous = view_proj_uniforms.inverse_projection * in.clip_position;
+                            let view_ray_direction = view_pos_homogeneous.xyz / view_pos_homogeneous.w;
+                            var ray_direction = normalize((view_proj_uniforms.inverse_view * vec4(view_ray_direction, 0.0)).xyz);
+
+                            let sample = textureSample(env_map_view, env_map_sampler, ray_direction);
+                            return sample;
                         }
                     "#.to_string(),
-                    inputs => ModelVertexData,
+                    inputs => (),
                     bind_groups => {
                         view_proj_uniforms => UniformBuffer<ViewProjectionUniforms>,
-                        lighting_group => LightingGroup,
+                        env_map => EnvironmentMapGroup,
                     }
                 }),
             );
@@ -400,6 +412,7 @@ impl ForwardGeometryPass {
         color_target_view: &wgpu::TextureView,
         occlusion_map: Option<wgpu::BindGroup>,
         instance_buffer: &wgpu::Buffer,
+        environment_map: Option<&BindGroup<EnvironmentMapGroup>>,
     ) {
         if scene.len() == 0 {
             return;
@@ -409,20 +422,22 @@ impl ForwardGeometryPass {
         self.view_proj_bind_group
             .update(display.queue(), *view_projection);
         // TODO: this should instead be done after drawing the scene
-        state
-            .render_pass(
-                &display,
-                "Skybox pass",
-                &[ColorTarget::from(color_target_view)],
-                None,
-                |r| {
-                    r.set_pipeline(&self.skybox_pipeline);
-                    r.set_bind_group(0, self.view_proj_bind_group.bind_group(), &[]);
-                    r.set_bind_group(1, self.lighting_group.bind_group(), &[]);
-                    r.draw_scene_mesh(r.render_state.quad_mesh(), 0..1);
-                },
-            )
-            .submit();
+        if let Some(env_map) = environment_map {
+            state
+                .render_pass(
+                    &display,
+                    "Skybox pass",
+                    &[ColorTarget::from(color_target_view)],
+                    None,
+                    |r| {
+                        r.set_pipeline(&self.skybox_pipeline);
+                        r.set_bind_group(0, self.view_proj_bind_group.bind_group(), &[]);
+                        r.set_bind_group(1, env_map.bind_group(), &[]);
+                        r.draw(0..3, 0..1);
+                    },
+                )
+                .submit();
+        }
         let count = write_scene_draw_calls(display, &self.indirect_command_buffer, scene, true);
         state
             .render_pass(

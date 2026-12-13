@@ -1,4 +1,5 @@
 pub mod bindings;
+pub mod cube_texture;
 pub mod deferred_lighting;
 pub mod display;
 pub mod egui;

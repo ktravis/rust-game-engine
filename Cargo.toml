@@ -51,7 +51,7 @@ const_format = "0.2.34"
 # this could be updated but asefile is stuck on an older version and hasn't been updated
 version = "0.24.9"
 default-features = false
-features = ["png", "jpeg", "tga"]
+features = ["png", "jpeg", "tga", "hdr"]
 
 [profile.dev.package.asefile]
 opt-level = 2  # or 3

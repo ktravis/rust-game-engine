@@ -28,6 +28,7 @@ use crate::{
             create_uniform_bind_group, texture_bgl_entries, BindGroup, Bindable, DepthTextureView,
             MaterialGroup, TextureBindingArray, UniformBindGroup, UniformBuffer,
         },
+        cube_texture::HdrLoader,
         instance::{BasicInstanceData, ObjectData},
         shader_type::{VertexInput, VertexInputs},
         ViewProjectionUniforms,
@@ -235,6 +236,8 @@ pub struct RenderState {
 
     textures: Vec<Texture>,
     texture_array: Option<wgpu::BindGroup>,
+
+    pub hdr_loader: HdrLoader,
 }
 
 pub type TextureArray<'a> = TextureBindingArray<'a, 128>;
@@ -372,6 +375,8 @@ impl RenderState {
             BoundTexture::for_texture(display.device(), &bgl, t)
         };
 
+        let hdr_loader = HdrLoader::new(display);
+
         Self {
             global_uniforms,
             instance_storage,
@@ -390,6 +395,7 @@ impl RenderState {
             // debug_texture,
             textures,
             texture_array: None,
+            hdr_loader,
         }
     }
 
