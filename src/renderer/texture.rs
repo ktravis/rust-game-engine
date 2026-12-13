@@ -23,6 +23,7 @@ impl<'a> TextureBuilder<'a> {
     pub const DEFAULT_MIPMAP_FILTER_MODE: wgpu::MipmapFilterMode = wgpu::MipmapFilterMode::Nearest;
     pub const DEFAULT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
     pub const DEFAULT_RENDER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
+    pub const HDR_RENDER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
     pub const DEFAULT_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
     pub fn labeled(label: &'a str) -> Self {
@@ -40,6 +41,10 @@ impl<'a> TextureBuilder<'a> {
 
     pub fn render_target() -> Self {
         Self::default().with_format(Self::DEFAULT_RENDER_FORMAT)
+    }
+
+    pub fn hdr_render_target() -> Self {
+        Self::default().with_format(Self::HDR_RENDER_FORMAT)
     }
 
     pub fn with_label(self, label: &'a str) -> Self {

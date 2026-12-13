@@ -1,9 +1,17 @@
-use crate::geom::ModelVertexData;
+use glam::Vec4Swizzles;
+
+use crate::{aabb::Aabb, geom::ModelVertexData};
 
 #[derive(Clone, Debug, Default)]
 pub struct MeshData {
     pub vertices: Vec<ModelVertexData>,
     pub indices: Vec<u16>,
+}
+
+impl MeshData {
+    pub fn aabb(&self) -> Aabb {
+        Aabb::for_points(self.vertices.iter().map(|v| v.position.xyz()))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -16,6 +24,8 @@ pub struct ModelMesh {
 pub struct Model {
     pub meshes: Vec<ModelMesh>,
 }
+
+// TODO: we should have a VertexLoader trait that gets used here
 
 impl Model {
     pub fn load(path: impl AsRef<str>) -> Result<Self, tobj::LoadError> {
@@ -79,5 +89,13 @@ impl Model {
         }
 
         Ok(Model { meshes })
+    }
+
+    pub fn aabb(&self) -> Aabb {
+        self.meshes
+            .iter()
+            .fold(self.meshes[0].mesh_data.aabb(), |a, b| {
+                a.union(b.mesh_data.aabb())
+            })
     }
 }

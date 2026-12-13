@@ -20,6 +20,7 @@ use super::{
     Pipeline, PipelineBuilder, DEBUG_TEXTURE_DATA,
 };
 use crate::{
+    aabb::Aabb,
     color::Color,
     geom::{cube, quad, ModelVertexData, Point, Rect},
     renderer::{
@@ -488,7 +489,7 @@ impl RenderState {
             .expect("texture array bindgroup not created")
     }
 
-    pub(super) fn bind_texture(&mut self, display: &Display, t: Texture) -> BoundTexture {
+    pub fn bind_texture(&mut self, display: &Display, t: Texture) -> BoundTexture {
         let bgl = self
             .texture_bind_group_layouts
             .entry(t.format())
@@ -654,7 +655,11 @@ impl<'a, 'p> RenderPass<'a, 'p> {
     }
 
     #[inline]
-    pub fn draw_bounding_box(
+    pub fn draw_aabb(&mut self, aabb: Aabb, projection: &wgpu::BindGroup, color: Color) {
+        self.draw_wireframe_cube(aabb.as_transform3d(), projection, color);
+    }
+
+    pub fn draw_wireframe_cube(
         &mut self,
         transform: impl Transform,
         projection: &wgpu::BindGroup,
@@ -740,6 +745,12 @@ impl<'r, 'y: 'r, I: VertexInput> Drop for Batcher<'r, 'y, I> {
 }
 
 fn create_wireframe_pipeline(display: &Display) -> Pipeline<ModelVertexData> {
+    let is_hdr = true;
+    let render_format = if is_hdr {
+        TextureBuilder::HDR_RENDER_FORMAT
+    } else {
+        TextureBuilder::DEFAULT_RENDER_FORMAT
+    };
     let device = display.device();
     let bgl = UniformBuffer::<ViewProjectionUniforms>::create_layout(
         device,
@@ -797,7 +808,7 @@ fn create_wireframe_pipeline(display: &Display) -> Pipeline<ModelVertexData> {
             module: &shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: TextureBuilder::DEFAULT_RENDER_FORMAT,
+                format: render_format,
                 blend: Some(PipelineBuilder::DEFAULT_BLEND),
                 write_mask: wgpu::ColorWrites::ALL,
             })],

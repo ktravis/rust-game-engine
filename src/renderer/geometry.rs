@@ -86,17 +86,17 @@ pub struct GeometryPass {
 
 impl GeometryPass {
     pub fn new(display: &Display, size: Point<u32>) -> Self {
-        let g_position = TextureBuilder::render_target()
+        let g_position = TextureBuilder::hdr_render_target()
             .with_label("g_position")
             .with_format(wgpu::TextureFormat::Rgba32Float)
             .with_usage(TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING)
             .build(display.device(), size);
-        let g_normal = TextureBuilder::render_target()
+        let g_normal = TextureBuilder::hdr_render_target()
             .with_label("g_normal")
             .with_usage(TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING)
             .with_format(wgpu::TextureFormat::Rgba16Float)
             .build(display.device(), size);
-        let g_albedo_specular = TextureBuilder::render_target()
+        let g_albedo_specular = TextureBuilder::hdr_render_target()
             .with_label("g_albedo_specular")
             .with_usage(TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING)
             .build(display.device(), size);

@@ -1,3 +1,4 @@
+pub mod aabb;
 pub mod app;
 pub mod assets;
 pub mod atlas;

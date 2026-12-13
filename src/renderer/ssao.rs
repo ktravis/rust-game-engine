@@ -168,7 +168,7 @@ fn fs_main(in: VertexOutput) -> @location(0) f32 {
 #[derive(Copy, Clone, Debug, PartialEq, bytemuck::Zeroable, bytemuck::Pod)]
 #[shader_uniform_data]
 #[repr(C)]
-pub struct SSAOKernel {
+struct SSAOKernel {
     pub items: [glam::f32::Vec4; 64u32 as usize],
     pub count: u32,
     pub radius: f32,
@@ -216,7 +216,7 @@ impl SSAOKernel {
 #[derive(Copy, Clone, Debug, bytemuck::Zeroable, bytemuck::Pod)]
 #[shader_uniform_data]
 #[repr(C)]
-pub struct BlurUniforms {
+struct BlurUniforms {
     pub half_kernel_size: i32,
     pub sharpness: f32,
     pub step: Vec2,

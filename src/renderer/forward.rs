@@ -22,26 +22,6 @@ use super::{
     RenderState, TextureBuilder,
 };
 
-const SKYBOX_SHADER: &'static str = /* wgsl */
-    r#"
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-}
-
-@vertex
-fn vs_main(
-    vertex: ModelVertexData,
-) -> VertexOutput {
-    var out: VertexOutput;
-    out.clip_position = vec4(2.0 * (vertex.position.xy - vec2(0.5, 0.5)), 0.0, 1.0);
-    return out;
-}
-
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return vec4(lighting_group_skybox_color, 1.0);
-}"#;
-
 const DEPTH_ONLY_SHADER: &'static str = /* wgsl */
     r#"
 struct VertexOutput {
@@ -224,7 +204,7 @@ pub struct ForwardGeometryPass {
     pipeline: Pipeline<(ModelVertexData, InstanceDataWithNormalMatrix)>,
     depth_only_pipeline: Pipeline<(ModelVertexData, InstanceDataWithNormalMatrix)>,
     skybox_pipeline: Pipeline<ModelVertexData>,
-    pub color_target: BoundTexture,
+    // pub color_target: BoundTexture,
     pub depth_target_view: DepthTextureView,
     pub depth_target_sampler: TextureSampler,
     pub lighting_group: BindGroup<LightingGroup>,
@@ -240,13 +220,14 @@ impl ForwardGeometryPass {
         state: &mut RenderState,
         display: &Display,
         size: Point<u32>,
+        color_target_format: wgpu::TextureFormat,
         shadow_maps_view: wgpu::TextureView,
         shadow_maps_sampler: wgpu::Sampler,
     ) -> Self {
-        let color_target = TextureBuilder::render_target()
-            .with_label("color_target")
-            .with_usage(TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING)
-            .build(display.device(), size);
+        // let color_target = TextureBuilder::hdr_render_target()
+        //     .with_label("color_target")
+        //     .with_usage(TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING)
+        //     .build(display.device(), size);
         let depth_target = TextureBuilder::depth()
             .with_address_mode(wgpu::AddressMode::ClampToBorder)
             .with_border_color(wgpu::SamplerBorderColor::OpaqueWhite)
@@ -295,7 +276,7 @@ impl ForwardGeometryPass {
         );
         let skybox_pipeline = PipelineBuilder::new("Skybox")
             .with_color_target_states(vec![Some(wgpu::ColorTargetState {
-                format: color_target.format(),
+                format: color_target_format,
                 blend: Some(PipelineBuilder::DEFAULT_BLEND),
                 write_mask: wgpu::ColorWrites::ALL,
             })])
@@ -305,7 +286,25 @@ impl ForwardGeometryPass {
                 display.device(),
                 &create_shader_ex!(display, {
                     name => "skybox",
-                    src => SKYBOX_SHADER.to_string(),
+                    src => /* wgsl */ r#"
+                        struct VertexOutput {
+                            @builtin(position) clip_position: vec4<f32>,
+                        }
+
+                        @vertex
+                        fn vs_main(
+                            vertex: ModelVertexData,
+                        ) -> VertexOutput {
+                            var out: VertexOutput;
+                            out.clip_position = vec4(2.0 * (vertex.position.xy - vec2(0.5, 0.5)), 0.0, 1.0);
+                            return out;
+                        }
+
+                        @fragment
+                        fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+                            return vec4(lighting_group_skybox_color, 1.0);
+                        }
+                    "#.to_string(),
                     inputs => ModelVertexData,
                     bind_groups => {
                         view_proj_uniforms => UniformBuffer<ViewProjectionUniforms>,
@@ -317,7 +316,7 @@ impl ForwardGeometryPass {
             create_uniform_bind_group(display.device(), ViewProjectionUniforms::default());
         let pipeline = PipelineBuilder::new("Forward Rendering")
             .with_color_target_states(vec![Some(wgpu::ColorTargetState {
-                format: color_target.format(),
+                format: color_target_format,
                 blend: Some(PipelineBuilder::DEFAULT_BLEND),
                 write_mask: wgpu::ColorWrites::ALL,
             })])
@@ -344,7 +343,7 @@ impl ForwardGeometryPass {
                     }
                 }),
             );
-        let color_target = state.bind_texture(display, color_target);
+        // let color_target = state.bind_texture(display, color_target);
 
         let indirect_command_buffer = display.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("forward pass command buffer"),
@@ -356,7 +355,7 @@ impl ForwardGeometryPass {
             pipeline,
             depth_only_pipeline,
             skybox_pipeline,
-            color_target,
+            // color_target,
             depth_target_view: depth_target.view.into(),
             depth_target_sampler: depth_target.sampler.into(),
             lighting_group,
@@ -398,6 +397,7 @@ impl ForwardGeometryPass {
         display: &Display,
         view_projection: &ViewProjectionUniforms,
         scene: &[ObjectData<T>],
+        color_target_view: &wgpu::TextureView,
         occlusion_map: Option<wgpu::BindGroup>,
         instance_buffer: &wgpu::Buffer,
     ) {
@@ -413,7 +413,7 @@ impl ForwardGeometryPass {
             .render_pass(
                 &display,
                 "Skybox pass",
-                &[ColorTarget::from(&self.color_target.resource.view)],
+                &[ColorTarget::from(color_target_view)],
                 None,
                 |r| {
                     r.set_pipeline(&self.skybox_pipeline);
@@ -429,7 +429,7 @@ impl ForwardGeometryPass {
                 &display,
                 "Forward Rendering Pass",
                 &[ColorTarget::WithOps {
-                    view: &self.color_target.resource.view,
+                    view: color_target_view,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
@@ -452,7 +452,7 @@ impl ForwardGeometryPass {
                         if object.casts_shadow {
                             continue;
                         }
-                        r.draw_bounding_box(
+                        r.draw_wireframe_cube(
                             object.transform,
                             self.view_proj_bind_group.bind_group(),
                             object.tint,

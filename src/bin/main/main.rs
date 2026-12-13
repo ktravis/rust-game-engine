@@ -2,6 +2,8 @@ use std::ops::DerefMut;
 
 use glam::{vec2, vec3, Mat3, Mat4};
 use itertools::Itertools;
+use rust_game_engine::renderer::hdr::HdrPass;
+use rust_game_engine::renderer::state::BoundTexture;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::EventLoop;
 
@@ -24,12 +26,12 @@ use rust_game_engine::renderer::{
     ssao_from_depth::SSAOPass,
     state::MeshRef,
     text::{RenderableFont, TextDisplayOptions},
-    Display, DisplaySurfaceError, ScalingMode, TextureBuilder, ViewProjectionUniforms,
+    Display, DisplaySurfaceError, TextureBuilder, ViewProjectionUniforms,
 };
 use rust_game_engine::sprite_manager::SpriteManager;
 use rust_game_engine::transform::{Transform, Transform2D, Transform3D};
 
-const WINDOW_SIZE: PhysicalSize<u32> = PhysicalSize::new(1080, 720);
+const WINDOW_SIZE: PhysicalSize<u32> = PhysicalSize::new(1440, 920);
 const RENDER_SCALE: f32 = 1.0;
 
 #[derive(ControlSet)]
@@ -73,6 +75,8 @@ struct State {
     show_light_volumes: bool,
     // deferred_lighting_pass: LightingPass,
     forward_pass: ForwardGeometryPass,
+    hdr_pass: HdrPass,
+    hdr_screen_buffer: BoundTexture,
     proj_matrix_bind_group: UniformBindGroup<Mat4>,
     instance_storage: InstanceStorage,
 
@@ -168,7 +172,7 @@ impl AppState for State {
 
         let model = Model::load(
             // "./res/models/jeep.obj",
-            "./res/models/room_thickwalls.obj",
+            "./res/models/pillars.obj",
         )
         .unwrap();
 
@@ -207,6 +211,16 @@ impl AppState for State {
 
         ctx.set_cursor_captured(true);
 
+        let hdr_screen_buffer = ctx.render_state.bind_texture(
+            &ctx.display,
+            TextureBuilder::hdr_render_target()
+                .with_label("hdr_color_target")
+                .with_usage(
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+                .build(ctx.display.device(), fb_size),
+        );
+        let hdr_pass = HdrPass::new(&ctx.display, &hdr_screen_buffer);
         let shadow_mapping_pass = ShadowMappingPass::new(&mut ctx.render_state, &ctx.display);
         let forward_pass = {
             let smt = shadow_mapping_pass.shadow_map_texture();
@@ -214,6 +228,7 @@ impl AppState for State {
                 &mut ctx.render_state,
                 &ctx.display,
                 fb_size,
+                hdr_screen_buffer.resource.format(),
                 smt.view.clone(),
                 smt.sampler.clone(),
             )
@@ -293,6 +308,8 @@ impl AppState for State {
             geometry_pass,
             forward_pass,
             occlusion_pass,
+            hdr_pass,
+            hdr_screen_buffer,
             ssao_enabled: true,
             sprite_renderer,
             model_meshes,
@@ -520,6 +537,7 @@ impl AppState for State {
             &ctx.display,
             &view_projection,
             &scene,
+            &self.hdr_screen_buffer.resource.view,
             occlusion_map.clone(),
             self.instance_storage.buffer(),
         );
@@ -536,23 +554,11 @@ impl AppState for State {
                 &[display_view.view().into()],
                 Some(display_view.display().depth_texture_view()),
                 |r| {
-                    let screen_texture = self.forward_pass.color_target.bind_group().clone();
-                    r.set_bind_group(0, &screen_texture, &[]);
+                    self.hdr_pass
+                        .process(r, self.hdr_screen_buffer.bind_group());
+
+                    // TODO: shouldn't have to set this arbitrarily here
                     r.set_bind_group(1, self.proj_matrix_bind_group.bind_group(), &[]);
-                    r.draw_quad(
-                        self.forward_pass.color_target.bind_group(),
-                        ScalingMode::Centered.view_matrix(
-                            // self.offscreen_framebuffer.size_pixels().as_vec2(),
-                            self.forward_pass
-                                .color_target
-                                .resource
-                                .size_pixels()
-                                .as_vec2(),
-                            ctx.display.size_pixels().as_vec2(),
-                        ),
-                        Color::WHITE,
-                        Rect::default(),
-                    );
                     self.sprite_renderer
                         .render_batch(r, self.sprite_instances.iter());
                     let text = if ctx.input.show_help.on {
@@ -575,27 +581,28 @@ impl AppState for State {
                         },
                         TextDisplayOptions::default(),
                     );
-                    r.draw_text(
-                        &self.default_font,
-                        "hi there",
-                        Transform2D {
-                            position: vec2(20.0, ctx.display.size_pixels().y as f32 - 50.0),
-                            ..Default::default()
-                        },
-                        TextDisplayOptions::default(),
-                    );
+                    // r.draw_text(
+                    //     &self.default_font,
+                    //     "hi there",
+                    //     Transform2D {
+                    //         position: vec2(20.0, ctx.display.size_pixels().y as f32 - 50.0),
+                    //         ..Default::default()
+                    //     },
+                    //     TextDisplayOptions::default(),
+                    // );
 
-                    r.draw_quad(
-                        // self.shadow_mapping_pass.shadow_map_debug_textures[0].bind_group(),
-                        occlusion_map.as_ref(),
-                        Transform2D {
-                            position: vec2(ctx.display.size_pixels().x as f32 - 266.0, 10.0),
-                            scale: glam::Vec2::splat(256.0),
-                            ..Default::default()
-                        },
-                        Color::WHITE,
-                        Rect::new(0.0, 0.0, 1.0, 1.0),
-                    );
+                    //// Draw AO texture
+                    // r.draw_quad(
+                    //     // self.shadow_mapping_pass.shadow_map_debug_textures[0].bind_group(),
+                    //     occlusion_map.as_ref(),
+                    //     Transform2D {
+                    //         position: vec2(ctx.display.size_pixels().x as f32 - 266.0, 10.0),
+                    //         scale: glam::Vec2::splat(256.0),
+                    //         ..Default::default()
+                    //     },
+                    //     Color::WHITE,
+                    //     Rect::new(0.0, 0.0, 1.0, 1.0),
+                    // );
                 },
             )
             .encoder();
@@ -625,6 +632,7 @@ impl AppState for State {
                 |ui| {
                     egui::Window::new("Debug")
                         .vscroll(true)
+                        .title_bar(false)
                         .default_open(true)
                         // .max_width(2000.0)
                         .max_height(ctx.display.size_pixels().y as f32)

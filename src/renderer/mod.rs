@@ -4,6 +4,7 @@ pub mod display;
 pub mod egui;
 pub mod forward;
 pub mod geometry;
+pub mod hdr;
 pub mod instance;
 pub mod lighting;
 pub mod model;

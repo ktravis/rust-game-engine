@@ -358,6 +358,7 @@ impl<V: VertexInput> VertexInputs for V {
     fn definition() -> String {
         <V as VertexInput>::definition(0)
     }
+
     fn locations_count() -> u32 {
         // should this be 1 + the last attribute's offset instead? does it matter?
         <V as VertexInput>::vertex_attributes().len() as u32
@@ -365,6 +366,20 @@ impl<V: VertexInput> VertexInputs for V {
 
     fn vertex_buffer_layouts() -> Vec<BufferLayout> {
         vec![V::vertex_buffer_layout(0)]
+    }
+}
+
+impl VertexInputs for () {
+    fn definition() -> String {
+        "".to_string()
+    }
+
+    fn locations_count() -> u32 {
+        0
+    }
+
+    fn vertex_buffer_layouts() -> Vec<BufferLayout> {
+        vec![]
     }
 }
 
