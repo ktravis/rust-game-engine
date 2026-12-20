@@ -6,12 +6,12 @@ use std::{
 };
 
 use bytemuck::Zeroable;
-use glam::{Mat4, Vec3, Vec4};
+use glam::{vec4, Mat4, Vec3, Vec4};
 use shadertype_derive::shader_uniform_data;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    camera::Camera,
+    camera::{Camera, Frustum},
     renderer::{
         shader_type::{ShaderBuiltin, ShaderDefinedType, ShaderNamedType, ShaderUniformData},
         Texture,
@@ -70,6 +70,37 @@ impl ViewProjectionUniforms {
             camera_pos: camera.position(),
             ..Default::default()
         }
+    }
+
+    pub fn frustum(&self) -> Frustum {
+        let inverse_proj_view = (self.projection * self.view).inverse();
+        let mut ndc = Frustum {
+            nlt: vec4(-1.0, 1.0, 1.0, 1.0),
+            nrt: vec4(1.0, 1.0, 1.0, 1.0),
+            nlb: vec4(-1.0, -1.0, 1.0, 1.0),
+            nrb: vec4(1.0, -1.0, 1.0, 1.0),
+            flt: vec4(-1.0, 1.0, -1.0, 1.0),
+            frt: vec4(1.0, 1.0, -1.0, 1.0),
+            flb: vec4(-1.0, -1.0, -1.0, 1.0),
+            frb: vec4(1.0, -1.0, -1.0, 1.0),
+        };
+        ndc.nlt = inverse_proj_view * ndc.nlt;
+        ndc.nlt /= ndc.nlt.w;
+        ndc.nrt = inverse_proj_view * ndc.nrt;
+        ndc.nrt /= ndc.nrt.w;
+        ndc.nlb = inverse_proj_view * ndc.nlb;
+        ndc.nlb /= ndc.nlb.w;
+        ndc.nrb = inverse_proj_view * ndc.nrb;
+        ndc.nrb /= ndc.nrb.w;
+        ndc.flt = inverse_proj_view * ndc.flt;
+        ndc.flt /= ndc.flt.w;
+        ndc.frt = inverse_proj_view * ndc.frt;
+        ndc.frt /= ndc.frt.w;
+        ndc.flb = inverse_proj_view * ndc.flb;
+        ndc.flb /= ndc.flb.w;
+        ndc.frb = inverse_proj_view * ndc.frb;
+        ndc.frb /= ndc.frb.w;
+        ndc
     }
 }
 
@@ -526,6 +557,7 @@ pub fn texture_bgl_entries(format: wgpu::TextureFormat) -> Vec<wgpu::BindGroupLa
 pub trait Bindable /*: Sized*/ {
     fn entries(&self) -> Vec<wgpu::BindGroupEntry<'_>>;
 
+    // TODO: should this take visibility, maybe? and binding_offset?
     fn layout_entries() -> Vec<wgpu::BindGroupLayoutEntry>;
 
     fn create_layout(device: &wgpu::Device, name: &'static str) -> wgpu::BindGroupLayout {

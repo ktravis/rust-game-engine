@@ -2,6 +2,14 @@ use image::{EncodableLayout, RgbaImage};
 
 use crate::geom::Point;
 
+#[rustfmt::skip]
+pub const DEBUG_TEXTURE_DATA: [u8; 16] = [
+    255, 255,   0, 255,
+      0,   0, 255, 255,
+      0,   0, 255, 255,
+    255, 255,   0, 255,
+];
+
 #[derive(Clone, Default)]
 pub struct TextureBuilder<'a> {
     pub label: Option<&'a str>,

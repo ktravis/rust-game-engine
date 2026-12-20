@@ -9,7 +9,7 @@ use winit::{
 
 use crate::{
     input::{AnalogInput, ControlSet, InputManager, Key, MouseButton},
-    renderer::{egui::EguiRenderer, Display, DisplaySurfaceError, RenderState},
+    renderer::{egui::EguiRenderer, Display, DisplayView, RenderState},
     time::FrameTiming,
 };
 
@@ -188,8 +188,12 @@ impl<A: AppState> ApplicationHandler for App<A> {
                 // Do this after the frame is done updating, so we can clear state and update controls for the next frame.
                 ctx.input.end_frame_update();
 
-                let _ = state.render(ctx).map_err(|e| {
-                    match e.inner() {
+                match ctx.display.view() {
+                    Ok(display_view) => {
+                        state.render(ctx, &display_view);
+                        display_view.present();
+                    }
+                    Err(e) => match e.inner() {
                         wgpu::CurrentSurfaceTexture::Success(_)
                         | wgpu::CurrentSurfaceTexture::Suboptimal(_)
                         | wgpu::CurrentSurfaceTexture::Occluded => {}
@@ -200,8 +204,8 @@ impl<A: AppState> ApplicationHandler for App<A> {
                         }
                         wgpu::CurrentSurfaceTexture::Timeout => log::warn!("Surface timeout"),
                         e => log::warn!("Surface error: {e:?}"),
-                    }
-                });
+                    },
+                };
                 ctx.display.window().request_redraw();
             }
             _ => {}
@@ -214,7 +218,7 @@ pub trait AppState {
 
     fn new(ctx: &mut Context<Self::Controls>) -> Self;
     fn update(&mut self, ctx: &mut Context<Self::Controls>) -> bool;
-    fn render(&mut self, ctx: &mut Context<Self::Controls>) -> Result<(), DisplaySurfaceError>;
+    fn render(&mut self, ctx: &mut Context<Self::Controls>, display_view: &DisplayView);
     fn destroy(&mut self, _ctx: &mut Context<Self::Controls>) {}
 
     fn init_render_state(display: &Display) -> RenderState {

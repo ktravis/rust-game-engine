@@ -221,17 +221,18 @@ impl Display {
         }
     }
 
+    // TODO: I think this should move into the renderer maybe?
     pub fn depth_texture_view(&self) -> &DepthTextureView {
         &self.depth_texture_view
     }
 
-    pub fn view(&self) -> Result<DisplayView<'_>, DisplaySurfaceError> {
+    pub fn view(&self) -> Result<DisplayView, DisplaySurfaceError> {
         let output_texture = self.output_texture()?;
         let view = output_texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         Ok(DisplayView {
-            display: self,
+            size_pixels: self.size_pixels(),
             output_texture,
             view,
         })
@@ -298,35 +299,24 @@ impl Display {
     }
 }
 
-pub struct DisplayView<'a> {
-    display: &'a Display,
+pub struct DisplayView {
+    size_pixels: Point<u32>,
     output_texture: wgpu::SurfaceTexture,
     pub(super) view: wgpu::TextureView,
 }
 
-impl DisplayView<'_> {
-    pub fn present(self) {
+impl DisplayView {
+    pub(crate) fn present(self) {
         self.output_texture.present()
     }
 
-    pub fn display(&self) -> &Display {
-        self.display
-    }
-
+    // TODO: needed?
     pub fn orthographic_projection(&self) -> Mat4 {
-        let target_size = self.size_pixels().as_vec2();
+        let target_size = self.size_pixels.as_vec2();
         Mat4::orthographic_rh(0.0, target_size.x, 0.0, target_size.y, 0.0, 1.0)
     }
 
     pub fn view(&self) -> &wgpu::TextureView {
         &self.view
-    }
-}
-
-impl<'a> Deref for DisplayView<'a> {
-    type Target = Display;
-
-    fn deref(&self) -> &Self::Target {
-        self.display
     }
 }

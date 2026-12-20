@@ -23,13 +23,14 @@ impl Camera {
     pub const DEFAULT_Z_NEAR: f32 = 0.1;
     pub const DEFAULT_Z_FAR: f32 = 50.0;
 
-    pub fn new(position: Vec3, aspect_ratio: f32) -> Self {
+    pub fn new(position: Vec3, aspect_ratio: f32, fov_radians: Option<f32>) -> Self {
         Self {
             position,
             aspect_ratio,
             pitch: 0.0f32.to_radians(),
             yaw: 90.0f32.to_radians(),
             look_dir: Vec3::Z,
+            fov_radians: fov_radians.unwrap_or(Self::DEFAULT_FOV_RADIANS),
             ..Default::default()
         }
     }
@@ -73,37 +74,6 @@ impl Camera {
         let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
         self.look_dir = vec3(pitch_cos * yaw_cos, pitch_sin, pitch_cos * yaw_sin).normalize();
         self.look_dir
-    }
-
-    pub fn frustum(&self) -> Frustum {
-        let inverse_proj_view = (self.perspective_matrix() * self.view_matrix()).inverse();
-        let mut ndc = Frustum {
-            nlt: vec4(-1.0, 1.0, 1.0, 1.0),
-            nrt: vec4(1.0, 1.0, 1.0, 1.0),
-            nlb: vec4(-1.0, -1.0, 1.0, 1.0),
-            nrb: vec4(1.0, -1.0, 1.0, 1.0),
-            flt: vec4(-1.0, 1.0, -1.0, 1.0),
-            frt: vec4(1.0, 1.0, -1.0, 1.0),
-            flb: vec4(-1.0, -1.0, -1.0, 1.0),
-            frb: vec4(1.0, -1.0, -1.0, 1.0),
-        };
-        ndc.nlt = inverse_proj_view * ndc.nlt;
-        ndc.nlt /= ndc.nlt.w;
-        ndc.nrt = inverse_proj_view * ndc.nrt;
-        ndc.nrt /= ndc.nrt.w;
-        ndc.nlb = inverse_proj_view * ndc.nlb;
-        ndc.nlb /= ndc.nlb.w;
-        ndc.nrb = inverse_proj_view * ndc.nrb;
-        ndc.nrb /= ndc.nrb.w;
-        ndc.flt = inverse_proj_view * ndc.flt;
-        ndc.flt /= ndc.flt.w;
-        ndc.frt = inverse_proj_view * ndc.frt;
-        ndc.frt /= ndc.frt.w;
-        ndc.flb = inverse_proj_view * ndc.flb;
-        ndc.flb /= ndc.flb.w;
-        ndc.frb = inverse_proj_view * ndc.frb;
-        ndc.frb /= ndc.frb.w;
-        ndc
     }
 
     pub fn aspect_ratio(&self) -> f32 {

@@ -1,9 +1,8 @@
 use bytemuck::Zeroable;
-use glam::{vec2, vec4, Vec2, Vec4};
+use glam::{vec2, vec4, Mat4, Vec2, Vec4};
 use shadertype_derive::shader_uniform_data;
 
 use crate::{
-    camera::Camera,
     geom::{ModelVertexData, Point},
     renderer::{
         bindings::{
@@ -197,10 +196,6 @@ pub struct SSAOKernel {
     pub radius: f32,
     pub bias: f32,
     pub noise_texture_scale: glam::f32::Vec2,
-    pub aspect_ratio: f32,
-    pub tan_half_fov: f32,
-    #[skip]
-    pub _pad_tan_half_fov: [u8; 8u32 as usize],
     pub inverse_proj: glam::f32::Mat4,
 }
 
@@ -224,18 +219,14 @@ impl SSAOKernel {
         })
     }
 
-    fn new(noise_texture_scale: Vec2, camera: &Camera) -> Self {
+    fn new(noise_texture_scale: Vec2) -> Self {
         let items = Self::generate_items();
-        let aspect_ratio = camera.aspect_ratio();
-        let tan_half_fov = (camera.fov_radians() / 2.0).tan();
         Self {
             items,
             radius: Self::DEFAULT_RADIUS,
             bias: Self::DEFAULT_BIAS,
             noise_texture_scale,
-            aspect_ratio,
-            tan_half_fov,
-            inverse_proj: camera.perspective_matrix().inverse(),
+            inverse_proj: Mat4::IDENTITY,
             ..Zeroable::zeroed()
         }
     }
@@ -265,7 +256,6 @@ impl SSAOPass {
         display: &Display,
         size: Point<u32>,
         depth_target: DepthBuffer,
-        camera: &Camera,
     ) -> Self {
         let noise: [Vec4; Self::NOISE_SCALE * Self::NOISE_SCALE] = std::array::from_fn(|_| {
             vec4(
@@ -294,7 +284,7 @@ impl SSAOPass {
         );
         let kernel = create_uniform_bind_group(
             display.device(),
-            SSAOKernel::new(size.as_vec2() / Self::NOISE_SCALE as f32, camera),
+            SSAOKernel::new(size.as_vec2() / Self::NOISE_SCALE as f32),
         );
         let global_uniform_bgl = UniformBuffer::<GlobalUniforms>::create_layout(
             display.device(),

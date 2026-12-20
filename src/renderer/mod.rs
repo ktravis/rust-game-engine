@@ -10,6 +10,7 @@ pub mod instance;
 pub mod lighting;
 pub mod model;
 pub mod pipeline;
+pub mod renderer;
 #[macro_use]
 pub mod shader_type;
 pub mod shadow_mapping;
@@ -19,8 +20,6 @@ pub mod ssao_from_depth;
 pub mod state;
 pub mod text;
 pub mod texture;
-
-mod renderer;
 
 pub use bindings::ViewProjectionUniforms;
 pub use display::*;

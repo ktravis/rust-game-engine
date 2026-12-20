@@ -16,8 +16,8 @@ use super::{
     instance::InstanceStorage,
     shader_type::GlobalUniforms,
     text::{RenderableFont, TextDisplayOptions},
-    texture::{Texture, TextureBuilder},
-    Pipeline, PipelineBuilder, DEBUG_TEXTURE_DATA,
+    texture::{Texture, TextureBuilder, DEBUG_TEXTURE_DATA},
+    Pipeline, PipelineBuilder,
 };
 use crate::{
     aabb::Aabb,
@@ -82,6 +82,13 @@ impl<'a> ColorTarget<'a> {
             },
         }
     }
+
+    pub fn with_ops(self, ops: wgpu::Operations<wgpu::Color>) -> Self {
+        match self {
+            Self::TextureView(view) => Self::WithOps { view, ops },
+            Self::WithOps { view, .. } => Self::WithOps { view, ops },
+        }
+    }
 }
 
 impl<'a> From<&'a wgpu::TextureView> for ColorTarget<'a> {
@@ -106,14 +113,6 @@ pub struct ModelData {
 
 const TEXT_SHADER: &str = /* wgsl */
     r#"
-// @group(0) @binding(0)
-// var t_diffuse: texture_2d<f32>;
-// @group(0) @binding(1)
-// var s_diffuse: sampler;
-//
-// @group(1) @binding(0)
-// var<uniform> projection: mat4x4<f32>;
-
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) tex_coords: vec2<f32>,

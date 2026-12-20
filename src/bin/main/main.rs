@@ -1,11 +1,7 @@
-use std::ops::DerefMut;
-
 use glam::{vec2, vec3, Mat3, Mat4};
 use itertools::Itertools;
-use rust_game_engine::renderer::bindings::BindGroup;
-use rust_game_engine::renderer::cube_texture::EnvironmentMapGroup;
-use rust_game_engine::renderer::hdr::HdrPass;
-use rust_game_engine::renderer::state::BoundTexture;
+use rust_game_engine::renderer::state::ColorTarget;
+use rust_game_engine::renderer::{DisplayView, RenderOptions, Renderer, Scene};
 use winit::dpi::PhysicalSize;
 use winit::event_loop::EventLoop;
 
@@ -14,18 +10,14 @@ use rust_game_engine::app::{App, AppState, Context};
 use rust_game_engine::assets::AssetManager;
 use rust_game_engine::camera::Camera;
 use rust_game_engine::color::Color;
-use rust_game_engine::geom::{cube, Point, Rect};
+use rust_game_engine::geom::{cube, Rect};
 use rust_game_engine::input::{Axis, Button, Key, Toggle};
 use rust_game_engine::renderer::{
-    bindings::{create_uniform_bind_group, DepthBuffer, UniformBindGroup},
-    forward::ForwardGeometryPass,
-    geometry::GeometryPass,
-    instance::{BasicInstanceData, InstanceDataWithNormalMatrix, InstanceStorage, ObjectData},
+    bindings::{create_uniform_bind_group, UniformBindGroup},
+    instance::{BasicInstanceData, ObjectData},
     lighting::{Light, LightKind},
     model::Model,
-    shadow_mapping::ShadowMappingPass,
     sprite_renderer::SpriteRenderer,
-    ssao_from_depth::SSAOPass,
     state::MeshRef,
     text::{RenderableFont, TextDisplayOptions},
     Display, DisplaySurfaceError, TextureBuilder, ViewProjectionUniforms,
@@ -67,35 +59,23 @@ struct State {
 
     // TODO: BitmapFontRenderer
     default_font: RenderableFont,
-
     sprite_renderer: SpriteRenderer,
-    // offscreen_framebuffer: OffscreenFramebuffer,
-    shadow_mapping_pass: ShadowMappingPass,
-    geometry_pass: GeometryPass,
-    occlusion_pass: SSAOPass,
-    ssao_enabled: bool,
-    show_light_volumes: bool,
-    // deferred_lighting_pass: LightingPass,
-    forward_pass: ForwardGeometryPass,
-    hdr_pass: HdrPass,
-    hdr_screen_buffer: BoundTexture,
-    proj_matrix_bind_group: UniformBindGroup<Mat4>,
-    instance_storage: InstanceStorage,
-    env_map: BindGroup<EnvironmentMapGroup>,
 
-    // "game" state
-    camera: Camera,
+    proj_matrix_bind_group: UniformBindGroup<Mat4>,
     lights: Vec<Light>,
     sprite_instances: Vec<BasicInstanceData>,
     crate_texture: u32,
     cat_texture: u32,
-    cube_mesh: MeshRef,
 
+    cube_mesh: MeshRef,
     model_meshes: Vec<(MeshRef, Option<tobj::Material>)>,
     cubes: Vec<Transform3D>,
     sponza_meshes: Vec<(MeshRef, Option<tobj::Material>)>,
 
-    scene: Scene,
+    camera: Camera,
+    scene: SceneType,
+    renderer: Renderer,
+    debug_show_light_volumes: bool,
 }
 
 impl State {
@@ -122,7 +102,7 @@ impl State {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Scene {
+enum SceneType {
     Cubes,
     Model,
     Sponza,
@@ -133,12 +113,6 @@ impl AppState for State {
 
     fn new(ctx: &mut Context<Self::Controls>) -> Self {
         let mut asset_manager = AssetManager::new(GameAssets::default(), "./res/");
-
-        let camera = Camera::new(vec3(0.0, 2.3, -12.0), 960.0 / 720.0);
-
-        let cube_mesh = ctx
-            .render_state
-            .add_mesh_data(&cube::VERTICES, &cube::INDICES);
 
         let crate_texture = ctx.render_state.add_texture(
             ctx.display
@@ -159,8 +133,6 @@ impl AppState for State {
                 )
                 .unwrap(),
         );
-
-        ctx.render_state.upload_textures(&ctx.display);
 
         asset_manager.track_glob("./res/sprites/*.aseprite", |state, path, f| {
             state.sprites.add_sprite_file(path.to_path_buf(), f);
@@ -205,48 +177,8 @@ impl AppState for State {
                 )
             })
             .collect();
-        ctx.render_state.upload_meshes(&ctx.display);
-
-        let fb_size = Point::from((
-            (WINDOW_SIZE.width as f32 / RENDER_SCALE) as u32,
-            (WINDOW_SIZE.height as f32 / RENDER_SCALE) as u32,
-        ));
 
         ctx.set_cursor_captured(true);
-
-        let hdr_screen_buffer = ctx.render_state.bind_texture(
-            &ctx.display,
-            TextureBuilder::hdr_render_target()
-                .with_label("hdr_color_target")
-                .with_usage(
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                )
-                .build(ctx.display.device(), fb_size),
-        );
-        let hdr_pass = HdrPass::new(&ctx.display, &hdr_screen_buffer);
-        let shadow_mapping_pass = ShadowMappingPass::new(&mut ctx.render_state, &ctx.display);
-        let forward_pass = {
-            let smt = shadow_mapping_pass.shadow_map_texture();
-            ForwardGeometryPass::new(
-                &mut ctx.render_state,
-                &ctx.display,
-                fb_size,
-                hdr_screen_buffer.resource.format(),
-                smt.view.clone(),
-                smt.sampler.clone(),
-            )
-        };
-        let geometry_pass = GeometryPass::new(&ctx.display, fb_size);
-        let occlusion_pass = SSAOPass::new(
-            &mut ctx.render_state,
-            &ctx.display,
-            fb_size,
-            DepthBuffer {
-                view: forward_pass.depth_target_view.clone(),
-                sampler: forward_pass.depth_target_sampler.clone(),
-            },
-            &camera,
-        );
 
         let mut cubes = vec![];
         for x in 0..32 {
@@ -264,32 +196,21 @@ impl AppState for State {
         let proj_matrix_bind_group =
             create_uniform_bind_group(ctx.display.device(), Default::default());
 
-        let instance_storage = InstanceStorage::new(&ctx.display, 512);
+        let display_size = ctx.display.size_pixels().as_vec2();
+        let camera = Camera::new(vec3(0.0, 2.3, -12.0), display_size.x / display_size.y, None);
 
-        let env_map = {
-            let t = ctx.render_state.hdr_loader.from_equirectangular_bytes(
-                &ctx.display,
-                include_bytes!("../../../res/images/pure-sky.hdr"),
-                1080,
-                Some("environment map"),
-            );
-            BindGroup::new(
-                ctx.display.device(),
-                EnvironmentMapGroup {
-                    view: t.view.into(),
-                    sampler: t.sampler.into(),
-                },
-            )
-        };
+        let cube_mesh = ctx
+            .render_state
+            .add_mesh_data(&cube::VERTICES, &cube::INDICES);
 
         Self {
             asset_manager,
+            cube_mesh,
             crate_texture,
             cat_texture,
-            cube_mesh,
-            default_font: RenderableFont::new(ctx),
+            proj_matrix_bind_group,
             sprite_instances: vec![],
-            camera,
+            default_font: RenderableFont::new(ctx),
             // lights: vec![],
             lights: vec![
                 // LightKind::Directional {
@@ -323,22 +244,20 @@ impl AppState for State {
                     },
                 },
             ],
-            shadow_mapping_pass,
-            geometry_pass,
-            forward_pass,
-            occlusion_pass,
-            hdr_pass,
-            hdr_screen_buffer,
-            ssao_enabled: true,
             sprite_renderer,
             model_meshes,
             sponza_meshes,
             cubes,
-            scene: Scene::Model,
-            show_light_volumes: true,
-            proj_matrix_bind_group,
-            instance_storage,
-            env_map,
+            camera,
+            scene: SceneType::Model,
+            debug_show_light_volumes: false,
+            renderer: Renderer::new(
+                ctx,
+                RenderOptions {
+                    render_scale: RENDER_SCALE,
+                    ..Default::default()
+                },
+            ),
         }
     }
 
@@ -385,13 +304,10 @@ impl AppState for State {
         true
     }
 
-    fn render(&mut self, ctx: &mut Context<GameControls>) -> Result<(), DisplaySurfaceError> {
-        let display_view = ctx.display.view()?;
-
+    fn render(&mut self, ctx: &mut Context<GameControls>, display_view: &DisplayView) {
         let view_projection = ViewProjectionUniforms::for_camera(&self.camera);
 
-        // let mut scene = vec![];
-        let mut scene = vec![
+        let mut objects = vec![
             ObjectData {
                 texture: Some(self.crate_texture),
                 mesh: self.cube_mesh.clone(),
@@ -420,8 +336,8 @@ impl AppState for State {
             },
         ];
         match self.scene {
-            Scene::Cubes => {
-                scene.extend(self.cubes.iter().map(|t| {
+            SceneType::Cubes => {
+                objects.extend(self.cubes.iter().map(|t| {
                     ObjectData {
                         mesh: self.cube_mesh.clone(),
                         transform: t.as_mat4(),
@@ -433,7 +349,7 @@ impl AppState for State {
                     }
                 }));
             }
-            Scene::Model => {
+            SceneType::Model => {
                 let transform = Transform3D {
                     position: vec3(0.0, 0.0, 5.0),
                     ..Default::default()
@@ -443,7 +359,7 @@ impl AppState for State {
                     .inverse()
                     .transpose();
                 for (mesh, mat) in &self.model_meshes {
-                    scene.push(ObjectData {
+                    objects.push(ObjectData {
                         mesh: mesh.clone(),
                         texture: Some(1),
                         transform,
@@ -454,7 +370,7 @@ impl AppState for State {
                     });
                 }
             }
-            Scene::Sponza => {
+            SceneType::Sponza => {
                 let transform = Transform3D {
                     // position: vec3(0.0, 0.0, 5.0),
                     scale: vec3(0.02, 0.02, 0.02),
@@ -465,7 +381,7 @@ impl AppState for State {
                     .inverse()
                     .transpose();
                 for (mesh, mat) in &self.sponza_meshes {
-                    scene.push(ObjectData {
+                    objects.push(ObjectData {
                         mesh: mesh.clone(),
                         texture: Some(1),
                         tint: mat.as_ref().map(|m| m.diffuse.into()).unwrap_or_default(),
@@ -478,11 +394,11 @@ impl AppState for State {
             }
         }
 
-        if ctx.input.debug.on && self.show_light_volumes {
+        if ctx.input.debug.on && self.debug_show_light_volumes {
             for light in &self.lights {
-                let transform = light.debug_transform(&self.camera.frustum());
+                let transform = light.debug_transform(&view_projection.frustum());
                 let normal_matrix = Mat3::from_mat4(view_projection.view * transform.as_mat4());
-                scene.push(ObjectData {
+                objects.push(ObjectData {
                     mesh: self.cube_mesh.clone(),
                     material: 1,
                     transform,
@@ -494,37 +410,6 @@ impl AppState for State {
                 });
             }
         }
-
-        self.instance_storage.clear();
-        for o in &scene {
-            self.instance_storage
-                .add(&InstanceDataWithNormalMatrix::from(o));
-        }
-        self.instance_storage.update_buffer(&ctx.display);
-
-        // Populate G buffers
-        // self.geometry_pass.run(
-        //     &mut ctx.render_state,
-        //     &ctx.display,
-        //     &view_projection,
-        //     &scene,
-        // );
-
-        self.forward_pass.depth_prepass(
-            &mut ctx.render_state,
-            &ctx.display,
-            &view_projection,
-            &scene,
-            self.instance_storage.buffer(),
-        );
-
-        let occlusion_map = self.ssao_enabled.then(|| {
-            self.occlusion_pass
-                .run(&mut ctx.render_state, &ctx.display, &view_projection)
-                .bind_group()
-                .clone()
-        });
-
         // Rotate spotlights
         // self.lights
         //     .iter_mut()
@@ -536,48 +421,34 @@ impl AppState for State {
         //         }
         //     });
 
-        self.forward_pass
-            .lighting_group
-            .lights
-            .update_with(ctx.display.queue(), |u| {
-                u.lights = self.lights.clone();
-                u.view_frustum = self.camera.frustum();
-            });
-
-        self.shadow_mapping_pass.run(
-            &mut ctx.render_state,
-            &ctx.display,
-            &self.forward_pass.lighting_group.lights,
-            &scene,
-            self.instance_storage.buffer(),
+        self.renderer.render_scene(
+            ctx,
+            display_view,
+            &Scene {
+                objects,
+                lights: self.lights.clone(),
+            },
+            view_projection,
         );
 
-        self.forward_pass.run(
-            &mut ctx.render_state,
-            &ctx.display,
-            &view_projection,
-            &scene,
-            &self.hdr_screen_buffer.resource.view,
-            occlusion_map.clone(),
-            self.instance_storage.buffer(),
-            Some(&self.env_map),
-        );
+        // TODO: SSAO seems to have a fixed z distance it stops after?
 
         self.proj_matrix_bind_group
             .update(ctx.display.queue(), display_view.orthographic_projection());
-
         // Draw offscreen buffer, overlay with 2d elements
         let mut enc = ctx
             .render_state
             .render_pass(
                 &ctx.display,
                 "Default Pass",
-                &[display_view.view().into()],
-                Some(display_view.display().depth_texture_view()),
+                &[
+                    ColorTarget::from(display_view.view()).with_ops(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                ],
+                Some(ctx.display.depth_texture_view()),
                 |r| {
-                    self.hdr_pass
-                        .process(r, self.hdr_screen_buffer.bind_group());
-
                     // TODO: shouldn't have to set this arbitrarily here
                     r.set_bind_group(1, self.proj_matrix_bind_group.bind_group(), &[]);
                     self.sprite_renderer
@@ -588,7 +459,7 @@ impl AppState for State {
                             .map(|(c, bindings, state)| {
                                 format!("{:?} : {} = {}", c, bindings.iter().join(", "), state)
                             })
-                            .chain([format!("pos: {:?}", self.camera.position())])
+                            .chain([format!("pos: {:.02}", self.camera.position())])
                             .join("\n")
                     } else {
                         format!("{:.2}", ctx.frame_timing.fps())
@@ -643,7 +514,7 @@ impl AppState for State {
                     depth_slice: None,
                 },
                 Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &display_view.display().depth_texture_view().raw(),
+                    view: &ctx.display.depth_texture_view().raw(),
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Store,
@@ -666,81 +537,21 @@ impl AppState for State {
                             egui::ComboBox::from_label("Scene")
                                 .selected_text(format!("{:?}", self.scene))
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.scene, Scene::Cubes, "cubes");
-                                    ui.selectable_value(&mut self.scene, Scene::Model, "model");
-                                    ui.selectable_value(&mut self.scene, Scene::Sponza, "sponza");
-                                });
-
-                            ui.separator();
-                            {
-                                let skybox_color =
-                                    self.forward_pass.lighting_group.skybox_color.deref_mut();
-                                let mut c = egui::Rgba::from_rgb(
-                                    skybox_color.x,
-                                    skybox_color.y,
-                                    skybox_color.z,
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.label("Global light");
-                                    egui::color_picker::color_edit_button_rgba(
-                                        ui,
-                                        &mut c,
-                                        egui::color_picker::Alpha::Opaque,
+                                    ui.selectable_value(&mut self.scene, SceneType::Cubes, "cubes");
+                                    ui.selectable_value(&mut self.scene, SceneType::Model, "model");
+                                    ui.selectable_value(
+                                        &mut self.scene,
+                                        SceneType::Sponza,
+                                        "sponza",
                                     );
                                 });
-                                let v = vec3(c.r(), c.g(), c.b());
-                                if *skybox_color != v {
-                                    self.forward_pass
-                                        .lighting_group
-                                        .skybox_color
-                                        .update(ctx.display.queue(), v);
-                                }
-                            }
-                            ui.separator();
-                            ui.label("Shadows");
-                            // let lights_uniform = self.forward_pass.lights_uniform.deref_mut();
-                            let lights_uniform =
-                                self.forward_pass.lighting_group.lights.deref_mut();
-                            ui.label("Bias min");
-                            ui.add(egui::Slider::new(
-                                &mut lights_uniform.shadow_bias_minimum,
-                                -5.0..=5.0,
-                            ));
-                            ui.label("Bias factor");
-                            ui.add(egui::Slider::new(
-                                &mut lights_uniform.shadow_bias_factor,
-                                -0.1..=0.1,
-                            ));
-                            ui.label("Blur factor");
-                            ui.add(egui::Slider::new(
-                                &mut lights_uniform.shadow_blur_half_kernel_size,
-                                0..=10,
-                            ));
 
-                            ui.separator();
-                            ui.label("Lights");
+                            self.renderer.debug_ui(ui);
+
                             ui.add(egui::Checkbox::new(
-                                &mut self.show_light_volumes,
+                                &mut self.debug_show_light_volumes,
                                 "show light volumes",
                             ));
-                            {
-                                let mut c = egui::Rgba::from_rgba_premultiplied(
-                                    lights_uniform.ambient_color.r,
-                                    lights_uniform.ambient_color.g,
-                                    lights_uniform.ambient_color.b,
-                                    lights_uniform.ambient_color.a,
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.label("Ambient Light");
-                                    egui::color_picker::color_edit_button_rgba(
-                                        ui,
-                                        &mut c,
-                                        egui::color_picker::Alpha::OnlyBlend,
-                                    );
-                                });
-                                lights_uniform.ambient_color = c.into();
-                            }
-
                             for mut i in 0..(self.lights.len() as usize) {
                                 if i >= self.lights.len() {
                                     break;
@@ -782,22 +593,11 @@ impl AppState for State {
                             //         });
                             //     }
                             // }
-
-                            ui.separator();
-                            ui.label("SSAO");
-                            ui.add(egui::Checkbox::new(&mut self.ssao_enabled, "enabled"));
-                            if self.ssao_enabled {
-                                self.occlusion_pass.debug_ui(ui);
-                            }
                         });
                 },
             );
         }
         ctx.display.queue().submit([enc.finish()]);
-
-        display_view.present();
-
-        Ok(())
     }
 }
 

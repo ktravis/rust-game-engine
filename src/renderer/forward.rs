@@ -199,6 +199,50 @@ define_bind_group! {
     }
 }
 
+impl LightingGroup {
+    pub fn debug_ui(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.label("Shadows");
+        // let lights_uniform = self.forward_pass.lights_uniform.deref_mut();
+        let lights_uniform = &mut self.lights;
+        ui.label("Bias min");
+        ui.add(egui::Slider::new(
+            &mut lights_uniform.shadow_bias_minimum,
+            -5.0..=5.0,
+        ));
+        ui.label("Bias factor");
+        ui.add(egui::Slider::new(
+            &mut lights_uniform.shadow_bias_factor,
+            -0.1..=0.1,
+        ));
+        ui.label("Blur factor");
+        ui.add(egui::Slider::new(
+            &mut lights_uniform.shadow_blur_half_kernel_size,
+            0..=10,
+        ));
+
+        ui.separator();
+        ui.label("Lights");
+        {
+            let mut c = egui::Rgba::from_rgba_premultiplied(
+                lights_uniform.ambient_color.r,
+                lights_uniform.ambient_color.g,
+                lights_uniform.ambient_color.b,
+                lights_uniform.ambient_color.a,
+            );
+            ui.horizontal(|ui| {
+                ui.label("Ambient Light");
+                egui::color_picker::color_edit_button_rgba(
+                    ui,
+                    &mut c,
+                    egui::color_picker::Alpha::OnlyBlend,
+                );
+            });
+            lights_uniform.ambient_color = c.into();
+        }
+    }
+}
+
 // TODO: factor out lighting_group?
 pub struct ForwardGeometryPass {
     pipeline: Pipeline<(ModelVertexData, InstanceDataWithNormalMatrix)>,

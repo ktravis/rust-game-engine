@@ -20,7 +20,39 @@ impl SpriteRenderer {
     pub fn new(state: &mut RenderState, display: &Display, sprite_atlas: Texture) -> Self {
         let sprite_shader = &create_shader_ex!(display, {
             name => "sprites instanced",
-            src => SPRITE_SHADER.to_string(),
+            src => /* wgsl */ r#"
+                struct VertexOutput {
+                    @builtin(position) clip_position: vec4<f32>,
+                    @location(0) tex_coords: vec2<f32>,
+                    @location(1) screen_pos: vec2<f32>,
+                    @location(2) tint_color: vec4<f32>,
+                }
+
+                @vertex
+                fn vs_main(
+                    vertex: ModelVertexData,
+                    instance: BasicInstanceData,
+                ) -> VertexOutput {
+                    let model_transform = mat4x4<f32>(
+                        instance.transform_1,
+                        instance.transform_2,
+                        instance.transform_3,
+                        instance.transform_4,
+                    );
+                    var out: VertexOutput;
+                    out.tex_coords = instance.subtexture_offset + instance.subtexture_scale * vertex.tex_coords;
+                    let model = model_transform * vertex.position;
+                    out.clip_position = projection * model;
+                    out.screen_pos = model.xy;
+                    out.tint_color = instance.tint;
+                    return out;
+                }
+
+                @fragment
+                fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+                    return in.tint_color * textureSample(diffuse_view, diffuse_sampler, in.tex_coords);
+                }
+                "#.to_string(),
             inputs => (ModelVertexData, BasicInstanceData),
             bind_groups => {
                 diffuse => MaterialGroup,
@@ -57,46 +89,3 @@ impl SpriteRenderer {
         self.sprite_atlas_texture = state.bind_texture(display, sprite_atlas)
     }
 }
-
-const SPRITE_SHADER: &'static str = /* wgsl */
-    r#"
-// @group(0) @binding(0)
-// var t_diffuse: texture_2d<f32>;
-// @group(0) @binding(1)
-// var s_diffuse: sampler;
-//
-// @group(1) @binding(0)
-// var<uniform> projection: mat4x4<f32>;
-
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) tex_coords: vec2<f32>,
-    @location(1) screen_pos: vec2<f32>,
-    @location(2) tint_color: vec4<f32>,
-}
-
-@vertex
-fn vs_main(
-    vertex: ModelVertexData,
-    instance: BasicInstanceData,
-) -> VertexOutput {
-    let model_transform = mat4x4<f32>(
-        instance.transform_1,
-        instance.transform_2,
-        instance.transform_3,
-        instance.transform_4,
-    );
-    var out: VertexOutput;
-    out.tex_coords = instance.subtexture_offset + instance.subtexture_scale * vertex.tex_coords;
-    let model = model_transform * vertex.position;
-    out.clip_position = projection * model;
-    out.screen_pos = model.xy;
-    out.tint_color = instance.tint;
-    return out;
-}
-
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return in.tint_color * textureSample(diffuse_view, diffuse_sampler, in.tex_coords);
-}
-"#;

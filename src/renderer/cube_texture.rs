@@ -149,7 +149,7 @@ impl HdrLoader {
             display
                 .device()
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: None,
+                    label: Some("compute_equirect_to_cubemap pipeline layout"),
                     bind_group_layouts: &[Some(&equirect_layout)],
                     immediate_size: 0,
                 });
