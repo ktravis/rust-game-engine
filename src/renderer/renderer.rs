@@ -2,9 +2,10 @@ use glam::{vec3, Mat4, Vec3};
 
 use crate::{
     app::Context,
+    geom::Point,
     input::ControlSet,
     renderer::{
-        bindings::{BindGroup, DepthBuffer},
+        bindings::BindGroup,
         cube_texture::EnvironmentMapGroup,
         forward::ForwardGeometryPass,
         geometry::GeometryPass,
@@ -44,6 +45,7 @@ pub struct Scene<T: Transform> {
 }
 
 pub struct Renderer {
+    fb_size: Point<u32>,
     opts: RenderOptions,
     // offscreen_framebuffer: OffscreenFramebuffer,
     shadow_mapping_pass: ShadowMappingPass,
@@ -73,7 +75,7 @@ impl Renderer {
                 )
                 .build(ctx.display.device(), fb_size),
         );
-        let hdr_pass = HdrPass::new(&ctx.display, &hdr_screen_buffer);
+        let hdr_pass = HdrPass::new(&ctx.display, hdr_screen_buffer.layout());
         let shadow_mapping_pass = ShadowMappingPass::new(&mut ctx.render_state, &ctx.display);
         let forward_pass = {
             let smt = shadow_mapping_pass.shadow_map_texture();
@@ -91,10 +93,7 @@ impl Renderer {
             &mut ctx.render_state,
             &ctx.display,
             fb_size,
-            DepthBuffer {
-                view: forward_pass.depth_target_view.clone(),
-                sampler: forward_pass.depth_target_sampler.clone(),
-            },
+            forward_pass.depth_buffer(),
         );
 
         let instance_storage = InstanceStorage::new(&ctx.display, 512);
@@ -119,6 +118,7 @@ impl Renderer {
         ctx.render_state.upload_meshes(&ctx.display);
 
         Renderer {
+            fb_size,
             opts,
             shadow_mapping_pass,
             _geometry_pass: geometry_pass,
@@ -131,6 +131,30 @@ impl Renderer {
         }
     }
 
+    fn resize<T: ControlSet>(&mut self, ctx: &mut Context<T>, fb_size: Point<u32>) {
+        self.fb_size = fb_size;
+        self.hdr_screen_buffer.resource.texture.destroy();
+        self.hdr_screen_buffer = ctx.render_state.bind_texture(
+            &ctx.display,
+            TextureBuilder::hdr_render_target()
+                .with_label("hdr_color_target")
+                .with_usage(
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+                .build(ctx.display.device(), fb_size),
+        );
+        self.forward_pass
+            .resize(&mut ctx.render_state, &ctx.display, fb_size);
+        self._geometry_pass
+            .resize(&mut ctx.render_state, &ctx.display, fb_size);
+        self.occlusion_pass.resize(
+            &mut ctx.render_state,
+            &ctx.display,
+            fb_size,
+            self.forward_pass.depth_buffer(),
+        );
+    }
+
     pub fn render_scene<T: ControlSet>(
         &mut self,
         ctx: &mut Context<T>,
@@ -138,6 +162,15 @@ impl Renderer {
         scene: &Scene<Mat4>,
         view_projection: ViewProjectionUniforms,
     ) {
+        let display_size = ctx.display.size_pixels().as_vec2();
+        let fb_size = {
+            let v = display_size / self.opts.render_scale;
+            (v.x as u32, v.y as u32).into()
+        };
+        if fb_size != self.fb_size {
+            self.resize(ctx, fb_size);
+        }
+
         self.instance_storage.clear();
         for o in &scene.objects {
             self.instance_storage

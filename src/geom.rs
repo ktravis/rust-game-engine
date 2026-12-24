@@ -9,7 +9,7 @@ pub struct ModelVertexData {
     pub normal: Vec3,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
 pub struct Point<T = i32> {
     pub x: T,
     pub y: T,

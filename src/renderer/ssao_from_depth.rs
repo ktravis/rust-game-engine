@@ -393,6 +393,16 @@ impl SSAOPass {
         }
     }
 
+    pub(super) fn resize(
+        &mut self,
+        state: &mut RenderState,
+        display: &Display,
+        fb_size: Point<u32>,
+        depth_target: DepthBuffer,
+    ) {
+        *self = Self::new(state, display, fb_size, depth_target);
+    }
+
     pub fn run(
         &mut self,
         state: &mut RenderState,

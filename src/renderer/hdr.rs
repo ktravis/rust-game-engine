@@ -11,7 +11,7 @@ pub struct HdrPass {
 }
 
 impl HdrPass {
-    pub fn new(display: &Display, input: &BoundTexture) -> Self {
+    pub fn new(display: &Display, input_layout: &wgpu::BindGroupLayout) -> Self {
         let pipeline = PipelineBuilder::new("HDR")
             .with_cull_mode(None)
             .with_color_target_states(vec![Some(wgpu::ColorTargetState {
@@ -19,7 +19,7 @@ impl HdrPass {
                 blend: Some(PipelineBuilder::DEFAULT_BLEND),
                 write_mask: wgpu::ColorWrites::ALL,
             })])
-            .with_bind_group_layouts(vec![input.layout()])
+            .with_bind_group_layouts(vec![input_layout])
             .build(
                 display.device(),
                 &create_shader_ex!(display, {

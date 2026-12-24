@@ -178,6 +178,15 @@ impl GeometryPass {
         }
     }
 
+    pub(super) fn resize(
+        &mut self,
+        _state: &mut RenderState,
+        display: &Display,
+        fb_size: Point<u32>,
+    ) {
+        *self = Self::new(display, fb_size);
+    }
+
     pub fn bind_group(&self) -> &BindGroup<GeometryBuffers> {
         &self.bind_group
     }

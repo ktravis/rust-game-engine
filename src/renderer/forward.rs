@@ -5,7 +5,7 @@ use crate::{
     geom::{ModelVertexData, Point},
     renderer::{
         bindings::{
-            create_uniform_bind_group, BindGroup, Bindable, ComparisonSampler,
+            create_uniform_bind_group, BindGroup, Bindable, ComparisonSampler, DepthBuffer,
             DepthTextureArrayView, DepthTextureView, MaterialGroup, TextureBindingArray,
             TextureSampler, UniformBindGroup, UniformBuffer,
         },
@@ -417,6 +417,31 @@ impl ForwardGeometryPass {
             lighting_group,
             view_proj_bind_group,
             indirect_command_buffer,
+        }
+    }
+
+    pub(super) fn resize(
+        &mut self,
+        _state: &mut RenderState,
+        display: &Display,
+        fb_size: Point<u32>,
+    ) {
+        let depth_target = TextureBuilder::depth()
+            .with_address_mode(wgpu::AddressMode::ClampToBorder)
+            .with_border_color(wgpu::SamplerBorderColor::OpaqueWhite)
+            .with_compare_func(None)
+            .with_usage(
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+            .build(display.device(), fb_size);
+        self.depth_target_view = depth_target.view.into();
+        self.depth_target_sampler = depth_target.sampler.into();
+    }
+
+    pub(super) fn depth_buffer(&self) -> DepthBuffer {
+        DepthBuffer {
+            view: self.depth_target_view.clone(),
+            sampler: self.depth_target_sampler.clone(),
         }
     }
 
