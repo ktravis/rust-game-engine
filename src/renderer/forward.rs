@@ -13,6 +13,7 @@ use crate::{
         instance::{InstanceDataWithNormalMatrix, ObjectData},
         shader_type::GlobalUniforms,
         state::{write_scene_draw_calls, ColorTarget, TextureArray},
+        Texture,
     },
     transform::Transform,
 };
@@ -187,7 +188,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 visibility * MaterialSpecularColor * LightColor * LightPower * pow(cosAlpha, 5.0);
     }
 
-    return vec4(total_light.xyz, albedo_spec.a);
+    let fog_amount = clamp(1.0 - exp2(-view_pos.z * view_pos.z * lighting_group_lights.fog_density  * lighting_group_lights.fog_density * 1.442695), 0.0, 1.0);
+    let final_color = mix(total_light.xyz, lighting_group_lights.fog_color, fog_amount);
+    return vec4(final_color, albedo_spec.a);
 }"#;
 
 define_bind_group! {
@@ -203,7 +206,6 @@ impl LightingGroup {
     pub fn debug_ui(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.label("Shadows");
-        // let lights_uniform = self.forward_pass.lights_uniform.deref_mut();
         let lights_uniform = &mut self.lights;
         ui.label("Bias min");
         ui.add(egui::Slider::new(
@@ -220,6 +222,31 @@ impl LightingGroup {
             &mut lights_uniform.shadow_blur_half_kernel_size,
             0..=10,
         ));
+
+        ui.separator();
+        ui.label("Fog");
+        {
+            let mut c = egui::Rgba::from_rgb(
+                lights_uniform.fog_color.r,
+                lights_uniform.fog_color.g,
+                lights_uniform.fog_color.b,
+            );
+            ui.horizontal(|ui| {
+                ui.label("Fog color");
+                egui::color_picker::color_edit_button_rgba(
+                    ui,
+                    &mut c,
+                    egui::color_picker::Alpha::OnlyBlend,
+                );
+                ui.label("Fog max distance");
+                ui.add(
+                    egui::Slider::new(&mut lights_uniform.fog_density, 0.0..=1.0)
+                        .logarithmic(true)
+                        .smallest_positive(0.0005),
+                );
+            });
+            lights_uniform.fog_color = c.into();
+        }
 
         ui.separator();
         ui.label("Lights");
@@ -249,6 +276,7 @@ pub struct ForwardGeometryPass {
     depth_only_pipeline: Pipeline<(ModelVertexData, InstanceDataWithNormalMatrix)>,
     skybox_pipeline: Pipeline<ModelVertexData>,
     // pub color_target: BoundTexture,
+    depth_target_texture: wgpu::Texture,
     pub depth_target_view: DepthTextureView,
     pub depth_target_sampler: TextureSampler,
     pub lighting_group: BindGroup<LightingGroup>,
@@ -412,6 +440,7 @@ impl ForwardGeometryPass {
             depth_only_pipeline,
             skybox_pipeline,
             // color_target,
+            depth_target_texture: depth_target.texture,
             depth_target_view: depth_target.view.into(),
             depth_target_sampler: depth_target.sampler.into(),
             lighting_group,
@@ -426,6 +455,7 @@ impl ForwardGeometryPass {
         display: &Display,
         fb_size: Point<u32>,
     ) {
+        self.depth_target_texture.destroy();
         let depth_target = TextureBuilder::depth()
             .with_address_mode(wgpu::AddressMode::ClampToBorder)
             .with_border_color(wgpu::SamplerBorderColor::OpaqueWhite)
@@ -434,6 +464,7 @@ impl ForwardGeometryPass {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             )
             .build(display.device(), fb_size);
+        self.depth_target_texture = depth_target.texture;
         self.depth_target_view = depth_target.view.into();
         self.depth_target_sampler = depth_target.sampler.into();
     }

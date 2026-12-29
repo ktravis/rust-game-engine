@@ -478,6 +478,7 @@ impl RenderState {
         (self.textures.len() - 1) as u32
     }
 
+    // TODO: I think this could instead be recomputed whenever the array of textures changes?
     pub fn upload_textures(&mut self, display: &Display) {
         assert_eq!(self.texture_array, None, "texture array already bound");
         assert!(self.textures.len() > 0, "no added textures to commit");

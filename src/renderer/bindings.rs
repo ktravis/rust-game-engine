@@ -869,6 +869,12 @@ impl<U: ShaderNamedType + ShaderUniformData> Bindable for UniformBuffer<U> {
     }
 }
 
+impl<U: ShaderNamedType + ShaderUniformData> Drop for UniformBuffer<U> {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+    }
+}
+
 pub type UniformBindGroup<T> = BindGroup<UniformBuffer<T>>;
 
 pub struct TextureBindingArray<'a, const N: usize, T = TextureView> {

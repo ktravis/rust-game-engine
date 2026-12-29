@@ -1,4 +1,4 @@
-use glam::{vec2, vec3, Mat3, Mat4};
+use glam::{vec2, vec3, Mat3, Mat4, Vec3};
 use itertools::Itertools;
 use rust_game_engine::renderer::state::ColorTarget;
 use rust_game_engine::renderer::{DisplayView, RenderOptions, Renderer, Scene};
@@ -369,6 +369,21 @@ impl AppState for State {
                         ..Default::default()
                     });
                 }
+                objects.extend(self.cubes.iter().map(|t| {
+                    let mut t = t.clone();
+                    t.position *= 10.0;
+                    t.scale = Vec3::splat(1.0);
+                    ObjectData {
+                        mesh: self.cube_mesh.clone(),
+                        // texture: Some(1),
+                        transform: t.as_mat4(),
+                        normal_matrix: Mat3::from_mat4(view_projection.view * t.as_mat4())
+                            .inverse()
+                            .transpose(),
+                        casts_shadow: true,
+                        ..Default::default()
+                    }
+                }));
             }
             SceneType::Sponza => {
                 let transform = Transform3D {

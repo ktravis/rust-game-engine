@@ -82,6 +82,7 @@ pub struct GeometryPass {
     depth_target_view: DepthTextureView,
     bind_group: BindGroup<GeometryBuffers>,
     view_proj_bind_group: UniformBindGroup<ViewProjectionUniforms>,
+    buffer_handles: Vec<wgpu::Texture>,
 }
 
 impl GeometryPass {
@@ -175,6 +176,12 @@ impl GeometryPass {
             depth_target_view: DepthTextureView::from(depth_target.view),
             bind_group,
             view_proj_bind_group,
+            buffer_handles: vec![
+                g_position.texture,
+                g_normal.texture,
+                g_albedo_specular.texture,
+                depth_target.texture,
+            ],
         }
     }
 
@@ -184,6 +191,7 @@ impl GeometryPass {
         display: &Display,
         fb_size: Point<u32>,
     ) {
+        self.buffer_handles.drain(..).for_each(|t| t.destroy());
         *self = Self::new(display, fb_size);
     }
 

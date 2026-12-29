@@ -1,5 +1,5 @@
 use bytemuck::Zeroable;
-use glam::{vec3, Mat4, Quat, Vec3, Vec4, Vec4Swizzles};
+use glam::{vec3, vec4, Mat4, Quat, Vec3, Vec4, Vec4Swizzles};
 use shadertype_derive::shader_uniform_data;
 
 use crate::{camera::Frustum, color::Color, renderer::bindings::ViewProjectionUniforms};
@@ -249,6 +249,8 @@ pub struct LightingUniformsRaw {
     pub shadow_bias_factor: f32,
     pub shadow_blur_half_kernel_size: i32,
     pub ambient_color: glam::f32::Vec4,
+    pub fog_color: glam::f32::Vec3,
+    pub fog_density: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -260,6 +262,8 @@ pub struct LightsUniform {
     pub shadow_bias_factor: f32,
     pub shadow_blur_half_kernel_size: i32,
     pub ambient_color: Color,
+    pub fog_density: f32,
+    pub fog_color: Color,
 }
 
 impl Default for LightsUniform {
@@ -271,6 +275,8 @@ impl Default for LightsUniform {
             shadow_bias_factor: 0.0,
             shadow_blur_half_kernel_size: 1,
             ambient_color: Color::from(Vec4::splat(0.4)),
+            fog_density: 0.005,
+            fog_color: vec4(0.36, 0.36, 0.36, 1.0).into(),
         }
     }
 }
@@ -290,6 +296,8 @@ impl From<LightsUniform> for LightingUniformsRaw {
             shadow_bias_factor: value.shadow_bias_factor,
             shadow_blur_half_kernel_size: value.shadow_blur_half_kernel_size,
             ambient_color: value.ambient_color.into(),
+            fog_color: vec3(value.fog_color.r, value.fog_color.g, value.fog_color.b),
+            fog_density: value.fog_density,
         }
     }
 }

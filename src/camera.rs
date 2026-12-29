@@ -21,7 +21,7 @@ impl Camera {
     const DEFAULT_MAX_YAW: f32 = 80.0 * (std::f32::consts::PI / 180.0);
     const DEFAULT_MIN_YAW: f32 = -80.0 * (std::f32::consts::PI / 180.0);
     pub const DEFAULT_Z_NEAR: f32 = 0.1;
-    pub const DEFAULT_Z_FAR: f32 = 50.0;
+    pub const DEFAULT_Z_FAR: f32 = 200.0;
 
     pub fn new(position: Vec3, aspect_ratio: f32, fov_radians: Option<f32>) -> Self {
         Self {

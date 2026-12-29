@@ -1,9 +1,6 @@
 use crate::{
     create_shader_ex,
-    renderer::{
-        bindings::MaterialGroup, state::BoundTexture, Display, Pipeline, PipelineBuilder,
-        RenderPass,
-    },
+    renderer::{bindings::MaterialGroup, Display, Pipeline, PipelineBuilder, RenderPass},
 };
 
 pub struct HdrPass {

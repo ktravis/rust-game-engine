@@ -70,6 +70,7 @@ pub struct Display {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    depth_texture: wgpu::Texture,
     depth_texture_view: DepthTextureView,
     // The window must be declared after the surface so
     // it gets dropped after it as the surface contains
@@ -162,6 +163,7 @@ impl Display {
             surface,
             device,
             queue,
+            depth_texture: depth_texture.texture,
             depth_texture_view: depth_texture.view.into(),
             window,
             staging_buffer: None,
@@ -180,9 +182,11 @@ impl Display {
             self.config.width = new_size.width;
             self.config.height = new_size.height;
             self.surface.configure(&self.device, &self.config);
+            self.depth_texture.destroy();
             let t = TextureBuilder::depth()
                 .with_label("display_depth_texture")
                 .build(self.device(), Point::new(new_size.width, new_size.height));
+            self.depth_texture = t.texture;
             self.depth_texture_view = t.view.into();
         }
     }

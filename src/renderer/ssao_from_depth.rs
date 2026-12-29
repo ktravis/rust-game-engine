@@ -244,6 +244,7 @@ pub struct SSAOPass {
     scene_depth_buffer: BindGroup<DepthBuffer>,
     buffer_size: Point<u32>,
     view_proj_bind_group: UniformBindGroup<ViewProjectionUniforms>,
+    texture_handles: Vec<wgpu::Texture>,
 }
 
 impl SSAOPass {
@@ -257,6 +258,7 @@ impl SSAOPass {
         size: Point<u32>,
         depth_target: DepthBuffer,
     ) -> Self {
+        let mut texture_handles = vec![];
         let noise: [Vec4; Self::NOISE_SCALE * Self::NOISE_SCALE] = std::array::from_fn(|_| {
             vec4(
                 2.0 * rand::random::<f32>() - 1.0,
@@ -275,6 +277,7 @@ impl SSAOPass {
                 bytemuck::bytes_of(&noise),
                 Point::new(Self::NOISE_SCALE as _, Self::NOISE_SCALE as _),
             );
+        texture_handles.push(noise_texture.texture);
         let noise_texture = BindGroup::new(
             display.device(),
             UnfilteredMaterialGroup {
@@ -390,6 +393,7 @@ impl SSAOPass {
             scene_depth_buffer,
             buffer_size: size,
             view_proj_bind_group,
+            texture_handles,
         }
     }
 
@@ -400,6 +404,9 @@ impl SSAOPass {
         fb_size: Point<u32>,
         depth_target: DepthBuffer,
     ) {
+        self.output_texture.resource.texture.destroy();
+        self.blur_temp_buffer.resource.texture.destroy();
+        self.texture_handles.drain(..).for_each(|t| t.destroy());
         *self = Self::new(state, display, fb_size, depth_target);
     }
 
