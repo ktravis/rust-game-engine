@@ -13,7 +13,6 @@ use crate::{
         instance::{InstanceDataWithNormalMatrix, ObjectData},
         shader_type::GlobalUniforms,
         state::{write_scene_draw_calls, ColorTarget, TextureArray},
-        Texture,
     },
     transform::Transform,
 };
@@ -56,7 +55,7 @@ struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) tex_coords: vec2<f32>,
     @location(1) view_pos: vec4<f32>,
-    @location(2) view_space_normal: vec3<f32>,
+    @location(2) world_space_normal: vec3<f32>,
     @location(3) tint_color: vec4<f32>,
     @location(4) world_pos: vec4<f32>,
     @location(5) material: u32,
@@ -84,42 +83,83 @@ fn vs_main(
     let model_view = (view_proj_uniforms.view * model_transform);
     let model_view_pos = model_view * vertex.position;
     out.clip_position = view_proj_uniforms.projection * model_view_pos;
-    out.view_space_normal = normalize(normal_matrix * vertex.normal);
+    out.world_space_normal = normalize(normal_matrix * vertex.normal);
     out.view_pos = model_view_pos;
-    out.tint_color = instance.tint;
+    out.tint_color = instance.tint * vertex.color;
     out.world_pos = model_transform * vertex.position;
     out.material = instance.material;
     out.texture = instance.texture;
     return out;
 }
 
+struct ShadeInfo {
+    surface_color: vec3<f32>,
+    tex_color: vec4<f32>,
+    shinyness: f32,
+    specular_strength: f32,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    light_dir: vec3<f32>,
+};
+
+
+fn attenuate(lightDistance: f32, range: f32) -> f32 {
+    let inverseSquare = 1.0 / max(pow(lightDistance, 2), 0.0001);
+    let window = pow(1.0 - pow(clamp(lightDistance / range, 0.0, 1.0), 4), 2);
+    let attenuation = inverseSquare * window;
+    return attenuation;
+}
+
+fn specular(shadeInfo: ShadeInfo) -> f32 {
+    let halfwayDir = normalize(shadeInfo.light_dir + shadeInfo.view_dir);
+    let NdotH = max(dot(shadeInfo.normal, halfwayDir), 0);
+    let m = mix(2.0, 128.0, shadeInfo.shinyness);
+    let spec = pow(NdotH, m);
+    return spec;
+}
+
+fn lightFragment(light: vec4<f32>, shadeInfo: ShadeInfo, attenuation: f32) -> vec3<f32> {
+    let d = max(dot(shadeInfo.normal, shadeInfo.light_dir), 0);
+    // let intensity = light.intensity * light.intensityFactor / 683.0; // convert from physical units
+    let intensity = light.a * 1000.0;
+    let radiance = light.rgb * attenuation * intensity;
+    let diffuse = shadeInfo.surface_color * radiance * d;
+    let specularFactor = specular(shadeInfo);
+    let specularColor = specularFactor * radiance * shadeInfo.specular_strength;
+    return diffuse + specularColor;
+}
+
+const PI: f32 = 3.14159265359;
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let view_pos = in.view_pos;
-    let albedo_spec = in.tint_color * textureSample(texture_array_views[in.texture], texture_array_samplers[in.texture], in.tex_coords);
+    let shadowTexelSize = 1.0 / f32(textureDimensions(lighting_group_shadow_maps_view).x);
 
-    let texelSize = 1.0 / f32(textureDimensions(lighting_group_shadow_maps_view).x);
-
-    var total_light = vec3(0.0, 0.0, 0.0);
-
-    // Material properties
-    // TODO: this ignores tint alpha
-    let MaterialAmbientColor = lighting_group_lights.ambient_color.rgb;
-    let MaterialDiffuseColor = albedo_spec.rgb;
-    let MaterialSpecularColor = vec3(0.4, 0.4, 0.4);
-
-    // Normal of the computed fragment, in camera space
-    let n = normalize(in.view_space_normal);
-
-    let eyeCoords = in.view_pos.xyz;
+    var shadeInfo = ShadeInfo();
+    // TODO: material color
+    shadeInfo.tex_color = textureSample(texture_array_views[in.texture], texture_array_samplers[in.texture], in.tex_coords);
+    shadeInfo.surface_color = (in.tint_color * shadeInfo.tex_color).rgb;
+    // TODO: pull from material texture
+    let roughness = 0.2;
+    shadeInfo.shinyness = 1.0 - roughness;
+    shadeInfo.specular_strength = pow(shadeInfo.shinyness, 2.0) * 2.0;
+    shadeInfo.normal = normalize(in.world_space_normal);
+    shadeInfo.view_dir = normalize(view_proj_uniforms.camera_pos - in.world_pos.xyz);
 
     // unlit
     if (in.material == 1) {
-        return vec4(MaterialAmbientColor * MaterialDiffuseColor, albedo_spec.a);
+        return in.tint_color * shadeInfo.tex_color;
     }
-    let ao = textureSample(occlusion_map_view, occlusion_map_sampler, in.clip_position.xy / global_uniforms.screen_size).r;
 
-    total_light += ao * MaterialAmbientColor * MaterialDiffuseColor;
+    let world_space_normal = normalize(in.world_space_normal);
+
+    let ao = textureSample(occlusion_map_view, occlusion_map_sampler, in.clip_position.xy / global_uniforms.screen_size).r;
+    let ambient_light = ao * lighting_group_lights.ambient_color.rgb;
+    let ambient_color = ambient_light * shadeInfo.tex_color.rgb;
+
+    var radiance = ambient_color;
+
+    // TODO: sort lights and add counts of each type to uniform, loop without branching
 
     for (var i = 0u; i < lighting_group_lights.count; i++) {
         var visibility = 1.0;
@@ -133,48 +173,49 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 visibility = (1.0 - (1.0 - spot_factor) * 1.0 / (1.0 - lighting_group_lights.items[i].radius));
             } else {
                 visibility = 0.0;
+                continue;
             }
         }
 
-        let LightColor = lighting_group_lights.items[i].color.rgb;
-        let LightPower = lighting_group_lights.items[i].color.a;
+        let light_pos = lighting_group_lights.items[i].position;
         // Direction of the light (from the fragment to the light)
-        let light_pos_view = (view_proj_uniforms.view * vec4(lighting_group_lights.items[i].position, 1.0)).xyz - eyeCoords;
-        let l = normalize(light_pos_view);
+        let light_dir = light_pos - in.world_pos.xyz;
+        let light_distance = length(light_dir);
+        let L = light_dir / light_distance;
+        shadeInfo.light_dir = L;
 
-        // Cosine of the angle between the normal and the light direction, 
+        // spot + point
+        let attenuation = attenuate(light_distance, lighting_group_lights.items[i].reach);
+
+        // Cosine of the angle between the normal and the light direction,
         // clamped above 0
         //  - light is at the vertical of the triangle -> 1
         //  - light is perpendicular to the triangle -> 0
         //  - light is behind the triangle -> 0
-        let cosTheta = clamp(dot(n, l), 0.0, 1.0);
-
-        // Eye vector (towards the camera)
-        let E = normalize(-eyeCoords);
-        // Direction in which the triangle reflects the light
-        let R = reflect(-l, n);
-        // Cosine of the angle between the Eye vector and the Reflect vector,
-        // clamped to 0
-        //  - Looking into the reflection -> 1
-        //  - Looking elsewhere -> < 1
-        let cosAlpha = clamp(dot(E, R), 0.0, 1.0);
-
-        var bias = lighting_group_lights.shadow_bias_factor * tan(acos(cosTheta));
-        // bias = clamp(bias, 0.0, 0.01);
-        // var bias = 0.0001;
+        let cos_theta = clamp(dot(world_space_normal, L), 0.0, 1.0);
+        var bias = lighting_group_lights.shadow_bias_factor * tan(acos(cos_theta));
+        bias = clamp(bias, lighting_group_lights.shadow_bias_minimum, 1.0);
 
         let shadow_pos = lighting_group_lights.items[i].view_proj * in.world_pos;
 
         let flip_correction = vec2<f32>(0.5, -0.5);
         let proj_correction = 1.0 / shadow_pos.w;
 
-        let ShadowCoord = shadow_pos.xy * flip_correction * proj_correction + vec2<f32>(0.5, 0.5);
+        let shadow_map_coord = shadow_pos.xy * flip_correction * proj_correction + vec2<f32>(0.5, 0.5);
         var occlusion = 0.0;
 
         var weight = 0.0;
-        for (var x = -lighting_group_lights.shadow_blur_half_kernel_size; x <= lighting_group_lights.shadow_blur_half_kernel_size; x++) {
-            for (var y = -lighting_group_lights.shadow_blur_half_kernel_size; y <= lighting_group_lights.shadow_blur_half_kernel_size; y++) {
-                let s = textureSampleCompare(lighting_group_shadow_maps_view, lighting_group_shadow_maps_sampler, ShadowCoord.xy + vec2(f32(x), f32(y)) * texelSize, i, (shadow_pos.z) / shadow_pos.w - bias);
+        let half_n = lighting_group_lights.shadow_blur_half_kernel_size;
+        for (var x = -half_n; x <= half_n; x++) {
+            for (var y = -half_n; y <= half_n; y++) {
+                let blur_offset = vec2(f32(x), f32(y)) * shadowTexelSize;
+                let s = textureSampleCompare(
+                    lighting_group_shadow_maps_view,
+                    lighting_group_shadow_maps_sampler,
+                    shadow_map_coord.xy + blur_offset,
+                    i,
+                    shadow_pos.z / shadow_pos.w - bias,
+                );
                 occlusion += 1.0 - s;
                 weight += 1.0;
             }
@@ -183,14 +224,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
         visibility = clamp(visibility - occlusion, 0.0, 1.0);
 
-        total_light +=
-                visibility * MaterialDiffuseColor * LightColor * LightPower * cosTheta +
-                visibility * MaterialSpecularColor * LightColor * LightPower * pow(cosAlpha, 5.0);
+        let light_color = lighting_group_lights.items[i].color;
+        radiance += lightFragment(light_color, shadeInfo, visibility * attenuation * (1.0 - occlusion));
     }
 
-    let fog_amount = clamp(1.0 - exp2(-view_pos.z * view_pos.z * lighting_group_lights.fog_density  * lighting_group_lights.fog_density * 1.442695), 0.0, 1.0);
-    let final_color = mix(total_light.xyz, lighting_group_lights.fog_color, fog_amount);
-    return vec4(final_color, albedo_spec.a);
+    let eyeCoords = in.view_pos.xyz;
+    let fog_amount = clamp(1.0 - exp2(-pow(eyeCoords.z * lighting_group_lights.fog_density, 2.0) * 1.442695), 0.0, 1.0);
+    let final_color = mix(radiance.xyz, lighting_group_lights.fog_color, fog_amount);
+    return vec4(final_color, shadeInfo.tex_color.a * in.tint_color.a);
 }"#;
 
 define_bind_group! {
@@ -238,7 +279,7 @@ impl LightingGroup {
                     &mut c,
                     egui::color_picker::Alpha::OnlyBlend,
                 );
-                ui.label("Fog max distance");
+                ui.label("Fog density");
                 ui.add(
                     egui::Slider::new(&mut lights_uniform.fog_density, 0.0..=1.0)
                         .logarithmic(true)

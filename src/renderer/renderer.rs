@@ -48,7 +48,7 @@ pub struct Renderer {
     fb_size: Point<u32>,
     opts: RenderOptions,
     // offscreen_framebuffer: OffscreenFramebuffer,
-    shadow_mapping_pass: ShadowMappingPass,
+    pub shadow_mapping_pass: ShadowMappingPass,
     _geometry_pass: GeometryPass,
     occlusion_pass: SSAOPass,
     // deferred_lighting_pass: LightingPass,
@@ -153,6 +153,27 @@ impl Renderer {
             fb_size,
             self.forward_pass.depth_buffer(),
         );
+    }
+
+    pub fn reload<T: ControlSet>(&mut self, ctx: &mut Context<T>) {
+        self.forward_pass = {
+            let smt = self.shadow_mapping_pass.shadow_map_texture();
+            ForwardGeometryPass::new(
+                &mut ctx.render_state,
+                &ctx.display,
+                self.fb_size,
+                self.hdr_screen_buffer.resource.format(),
+                smt.view.clone(),
+                smt.sampler.clone(),
+            )
+        };
+        self.occlusion_pass = SSAOPass::new(
+            &mut ctx.render_state,
+            &ctx.display,
+            self.fb_size,
+            self.forward_pass.depth_buffer(),
+        );
+        println!("RELOADED");
     }
 
     pub fn render_scene<T: ControlSet>(

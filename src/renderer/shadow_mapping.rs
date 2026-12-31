@@ -127,7 +127,7 @@ impl ShadowMappingPass {
             "view proj uniform bg layout",
         );
         PipelineBuilder::new("Shadow Map Render Pipeline")
-            .with_cull_mode(Some(wgpu::Face::Front))
+            .with_cull_mode(Some(wgpu::Face::Back))
             .with_color_target_states(vec![Some(wgpu::ColorTargetState {
                 format: TextureBuilder::DEFAULT_RENDER_FORMAT,
                 blend: None,

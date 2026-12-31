@@ -1,4 +1,4 @@
-use glam::{vec3, vec4, Mat4, Vec3, Vec4, Vec4Swizzles};
+use glam::{vec3, Mat4, Vec3, Vec4, Vec4Swizzles};
 use shadertype_derive::shader_uniform_data;
 
 #[derive(Debug, Copy, Clone)]

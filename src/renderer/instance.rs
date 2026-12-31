@@ -20,7 +20,7 @@ pub struct ObjectData<T: Transform> {
     pub subtexture: Option<Rect>,
     pub tint: Color,
     pub transform: T,
-    pub normal_matrix: Mat3,
+    // pub normal_matrix: Mat3,
     pub material: u32,
 }
 
@@ -83,16 +83,13 @@ pub struct InstanceDataWithNormalMatrix {
     pub texture: u32,
 }
 
-impl InstanceDataWithNormalMatrix {
-    pub fn from_basic(other: BasicInstanceData, view_matrix: Mat4) -> Self {
+impl From<BasicInstanceData> for InstanceDataWithNormalMatrix {
+    fn from(other: BasicInstanceData) -> Self {
         Self {
             transform: other.transform,
             tint: other.tint,
             subtexture: other.subtexture,
-            // TODO: this is the big performance killer, we need to not do this every frame
-            normal_matrix: Mat3::from_mat4(view_matrix * other.transform)
-                .inverse()
-                .transpose(),
+            normal_matrix: Mat3::from_mat4(other.transform).inverse().transpose(),
             material: 0,
             texture: 0,
         }
@@ -101,11 +98,12 @@ impl InstanceDataWithNormalMatrix {
 
 impl<T: Transform> From<&ObjectData<T>> for InstanceDataWithNormalMatrix {
     fn from(value: &ObjectData<T>) -> Self {
+        let transform = value.transform.as_mat4();
         Self {
             subtexture: value.subtexture.unwrap_or_default(),
             tint: value.tint,
-            transform: value.transform.as_mat4(),
-            normal_matrix: value.normal_matrix,
+            transform,
+            normal_matrix: Mat3::from_mat4(transform).inverse().transpose(),
             material: value.material,
             texture: value.texture.unwrap_or_default(),
         }

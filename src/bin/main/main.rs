@@ -1,4 +1,4 @@
-use glam::{vec2, vec3, Mat3, Mat4, Vec3};
+use glam::{vec2, vec3, Mat4, Quat, Vec3};
 use itertools::Itertools;
 use rust_game_engine::renderer::state::ColorTarget;
 use rust_game_engine::renderer::{DisplayView, RenderOptions, Renderer, Scene};
@@ -20,7 +20,7 @@ use rust_game_engine::renderer::{
     sprite_renderer::SpriteRenderer,
     state::MeshRef,
     text::{RenderableFont, TextDisplayOptions},
-    Display, DisplaySurfaceError, TextureBuilder, ViewProjectionUniforms,
+    Display, TextureBuilder, ViewProjectionUniforms,
 };
 use rust_game_engine::sprite_manager::SpriteManager;
 use rust_game_engine::transform::{Transform, Transform2D, Transform3D};
@@ -46,6 +46,8 @@ struct GameControls {
     show_help: Toggle,
     #[bind(Key::GraveAccent)]
     debug: Toggle,
+    #[bind(Key::I)]
+    reload_shaders: Button,
 }
 
 #[derive(Default)]
@@ -211,11 +213,10 @@ impl AppState for State {
             proj_matrix_bind_group,
             sprite_instances: vec![],
             default_font: RenderableFont::new(ctx),
-            // lights: vec![],
             lights: vec![
                 // LightKind::Directional {
-                //     theta: -65.0,
-                //     phi: -30.0,
+                //     theta: -30.0,
+                //     phi: -135.0,
                 // }
                 // .into(),
                 LightKind::Spot {
@@ -234,15 +235,15 @@ impl AppState for State {
                 //         reach: 40.0,
                 //     },
                 // },
-                Light {
-                    color: Color::GREEN,
-                    kind: LightKind::Spot {
-                        position: vec3(0.0, 5.0, 0.0),
-                        direction: vec3(0.0, -8.0, 30.0),
-                        fov_degrees: 60.0,
-                        reach: 40.0,
-                    },
-                },
+                // Light {
+                //     color: Color::GREEN,
+                //     kind: LightKind::Spot {
+                //         position: vec3(0.0, 5.0, 0.0),
+                //         direction: vec3(0.0, -8.0, 30.0),
+                //         fov_degrees: 60.0,
+                //         reach: 40.0,
+                //     },
+                // },
             ],
             sprite_renderer,
             model_meshes,
@@ -301,6 +302,9 @@ impl AppState for State {
         if ctx.input.debug.just_pressed() {
             ctx.set_cursor_captured(!ctx.input.debug.on);
         }
+        if ctx.input.reload_shaders.just_pressed() {
+            self.renderer.reload(ctx);
+        }
         true
     }
 
@@ -311,59 +315,47 @@ impl AppState for State {
             ObjectData {
                 texture: Some(self.crate_texture),
                 mesh: self.cube_mesh.clone(),
-                normal_matrix: Mat3::from_mat4(view_projection.view).inverse().transpose(),
+                transform: Transform3D {
+                    rotation: Quat::from_axis_angle(Vec3::Y, ctx.frame_timing.time() / 10.0),
+                    ..Default::default()
+                }
+                .as_mat4(),
                 casts_shadow: true,
                 ..Default::default()
             },
-            {
-                let transform = Transform3D {
+            ObjectData {
+                mesh: self.cube_mesh.clone(),
+                // texture: Some(self.cat_texture),
+                subtexture: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
+                transform: Transform3D {
                     position: vec3(0.0, -1.5, 0.0),
                     scale: vec3(20.0, 0.5, 20.0),
                     ..Default::default()
                 }
-                .as_mat4();
-                ObjectData {
-                    mesh: self.cube_mesh.clone(),
-                    // texture: Some(self.cat_texture),
-                    subtexture: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
-                    transform,
-                    normal_matrix: Mat3::from_mat4(view_projection.view * transform.as_mat4())
-                        .inverse()
-                        .transpose(),
-                    casts_shadow: true,
-                    ..Default::default()
-                }
+                .as_mat4(),
+                casts_shadow: true,
+                ..Default::default()
             },
         ];
         match self.scene {
             SceneType::Cubes => {
-                objects.extend(self.cubes.iter().map(|t| {
-                    ObjectData {
-                        mesh: self.cube_mesh.clone(),
-                        transform: t.as_mat4(),
-                        normal_matrix: Mat3::from_mat4(view_projection.view * t.as_mat4())
-                            .inverse()
-                            .transpose(),
-                        casts_shadow: true,
-                        ..Default::default()
-                    }
+                objects.extend(self.cubes.iter().map(|t| ObjectData {
+                    mesh: self.cube_mesh.clone(),
+                    transform: t.as_mat4(),
+                    casts_shadow: true,
+                    ..Default::default()
                 }));
             }
             SceneType::Model => {
-                let transform = Transform3D {
-                    position: vec3(0.0, 0.0, 5.0),
-                    ..Default::default()
-                }
-                .as_mat4();
-                let normal_matrix = Mat3::from_mat4(view_projection.view * transform.as_mat4())
-                    .inverse()
-                    .transpose();
                 for (mesh, mat) in &self.model_meshes {
                     objects.push(ObjectData {
                         mesh: mesh.clone(),
                         texture: Some(1),
-                        transform,
-                        normal_matrix,
+                        transform: Transform3D {
+                            position: vec3(0.0, 0.0, 5.0),
+                            ..Default::default()
+                        }
+                        .as_mat4(),
                         tint: mat.as_ref().map(|m| m.diffuse.into()).unwrap_or_default(),
                         casts_shadow: true,
                         ..Default::default()
@@ -375,33 +367,25 @@ impl AppState for State {
                     t.scale = Vec3::splat(1.0);
                     ObjectData {
                         mesh: self.cube_mesh.clone(),
-                        // texture: Some(1),
+                        texture: Some(1),
                         transform: t.as_mat4(),
-                        normal_matrix: Mat3::from_mat4(view_projection.view * t.as_mat4())
-                            .inverse()
-                            .transpose(),
                         casts_shadow: true,
                         ..Default::default()
                     }
                 }));
             }
             SceneType::Sponza => {
-                let transform = Transform3D {
-                    // position: vec3(0.0, 0.0, 5.0),
-                    scale: vec3(0.02, 0.02, 0.02),
-                    ..Default::default()
-                }
-                .as_mat4();
-                let normal_matrix = Mat3::from_mat4(view_projection.view * transform.as_mat4())
-                    .inverse()
-                    .transpose();
                 for (mesh, mat) in &self.sponza_meshes {
                     objects.push(ObjectData {
                         mesh: mesh.clone(),
                         texture: Some(1),
                         tint: mat.as_ref().map(|m| m.diffuse.into()).unwrap_or_default(),
-                        transform,
-                        normal_matrix,
+                        transform: Transform3D {
+                            // position: vec3(0.0, 0.0, 5.0),
+                            scale: vec3(0.02, 0.02, 0.02),
+                            ..Default::default()
+                        }
+                        .as_mat4(),
                         casts_shadow: true,
                         ..Default::default()
                     });
@@ -411,13 +395,10 @@ impl AppState for State {
 
         if ctx.input.debug.on && self.debug_show_light_volumes {
             for light in &self.lights {
-                let transform = light.debug_transform(&view_projection.frustum());
-                let normal_matrix = Mat3::from_mat4(view_projection.view * transform.as_mat4());
                 objects.push(ObjectData {
                     mesh: self.cube_mesh.clone(),
                     material: 1,
-                    transform,
-                    normal_matrix,
+                    transform: light.debug_transform(&view_projection.frustum()),
                     tint: (light.color * Color::from((1.0, 1.0, 1.0, 0.5))).into(),
                     texture: Some(1),
                     casts_shadow: false,
@@ -498,10 +479,9 @@ impl AppState for State {
                     //     TextDisplayOptions::default(),
                     // );
 
-                    //// Draw AO texture
                     // r.draw_quad(
-                    //     // self.shadow_mapping_pass.shadow_map_debug_textures[0].bind_group(),
-                    //     occlusion_map.as_ref(),
+                    //     self.renderer.shadow_mapping_pass.shadow_map_debug_textures[0].bind_group(),
+                    //     // occlusion_map.as_ref(),
                     //     Transform2D {
                     //         position: vec2(ctx.display.size_pixels().x as f32 - 266.0, 10.0),
                     //         scale: glam::Vec2::splat(256.0),

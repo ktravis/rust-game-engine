@@ -1,12 +1,15 @@
 use glam::{vec2, Vec2, Vec3, Vec4};
 use shadertype_derive::{ShaderNamedType, VertexInput};
 
+use crate::color::Color;
+
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone, ShaderNamedType, VertexInput)]
 pub struct ModelVertexData {
     pub position: Vec4,
     pub tex_coords: Vec2,
     pub normal: Vec3,
+    pub color: Color,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
@@ -150,21 +153,25 @@ pub mod quad {
                 position: [x, y, 0.0, 1.0].into(),
                 tex_coords: [uv1.0, uv2.1].into(),
                 normal: Vec3::Z,
+                color: Color::WHITE,
             },
             ModelVertexData {
                 position: [x, y + h, 0.0, 1.0].into(),
                 tex_coords: [uv1.0, uv1.1].into(),
                 normal: Vec3::Z,
+                color: Color::WHITE,
             },
             ModelVertexData {
                 position: [x + w, y + h, 0.0, 1.0].into(),
                 tex_coords: [uv2.0, uv1.1].into(),
                 normal: Vec3::Z,
+                color: Color::WHITE,
             },
             ModelVertexData {
                 position: [x + w, y, 0.0, 1.0].into(),
                 tex_coords: [uv2.0, uv2.1].into(),
                 normal: Vec3::Z,
+                color: Color::WHITE,
             },
         ]
     }
@@ -206,6 +213,7 @@ pub mod cube {
             position: vec4(x, y, z, 1.0),
             tex_coords: vec2(s, t),
             normal: vec3(nx, ny, nz),
+            color: Color::WHITE,
         }
     }
 

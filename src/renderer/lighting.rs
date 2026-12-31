@@ -271,10 +271,10 @@ impl Default for LightsUniform {
         Self {
             lights: vec![],
             view_frustum: Default::default(),
-            shadow_bias_minimum: 0.005,
-            shadow_bias_factor: 0.0,
+            shadow_bias_minimum: 0.00,
+            shadow_bias_factor: 0.00001,
             shadow_blur_half_kernel_size: 1,
-            ambient_color: Color::from(Vec4::splat(0.4)),
+            ambient_color: Color::from(Vec4::splat(0.08)),
             fog_density: 0.005,
             fog_color: vec4(0.36, 0.36, 0.36, 1.0).into(),
         }

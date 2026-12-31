@@ -372,3 +372,24 @@ pub fn shader_uniform_data(
     }
     .into()
 }
+
+// #[proc_macro]
+// pub fn create_shader(mut input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+//     let display_expr: syn::Expr = syn::parse(input).unwrap();
+//     let _: syn::Token![,] = syn::parse(input).unwrap();
+//     let key: syn::Ident = syn::parse(input).unwrap();
+//     let _: syn::Token![=>] = syn::parse(input).unwrap();
+//     match key.to_string() {
+//         "name" => {
+//         }
+//         "src" => {
+//         }
+//         "inputs" => {
+//         }
+//         "defs" => {
+//         }
+//         "bind_groups" => {
+//         }
+//     }
+//     input.
+// }

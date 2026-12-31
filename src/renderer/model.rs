@@ -1,4 +1,4 @@
-use glam::Vec4Swizzles;
+use glam::{Vec4, Vec4Swizzles};
 
 use crate::{aabb::Aabb, geom::ModelVertexData};
 
@@ -71,10 +71,25 @@ impl Model {
                             )
                         }),
                 )
-                .map(|((pos, uv), normal)| ModelVertexData {
+                // .zip(
+                //     raw_mesh
+                //         .vertex_color
+                //         .iter()
+                //         .enumerate()
+                //         .step_by(3)
+                //         .map(|(i, _)| {
+                //             glam::vec3(
+                //                 raw_mesh.vertex_color[i],
+                //                 raw_mesh.vertex_color[i + 1],
+                //                 raw_mesh.vertex_color[i + 2],
+                //             )
+                //         }),
+                // )
+                .map(|(((pos, uv), normal)/*, vertex_color*/)| ModelVertexData {
                     position: pos.into(),
                     tex_coords: uv.into(),
                     normal: normal.into(),
+                    // color: vertex_color.extend(1.0).into(),
                     ..Default::default()
                 })
                 .collect::<Vec<_>>();
