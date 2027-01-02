@@ -234,7 +234,7 @@ impl SSAOKernel {
 
 pub struct SSAOPass {
     pipeline: Pipeline<ModelVertexData>,
-    output_texture: BoundTexture,
+    pub output_texture: BoundTexture,
     kernel: UniformBindGroup<SSAOKernel>,
     noise_texture: BindGroup<UnfilteredMaterialGroup>,
     blur_enabled: bool,

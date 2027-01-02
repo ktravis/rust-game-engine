@@ -469,6 +469,7 @@ macro_rules! create_shader_ex {
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some($name),
                     source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned([
+                        "enable wgpu_binding_array;\n".to_string(),
                         <$inputs as ::rust_game_engine::renderer::shader_type::VertexInputs>::definition(),
                         definitions,
                         $({

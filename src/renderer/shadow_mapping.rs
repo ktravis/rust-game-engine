@@ -77,6 +77,7 @@ impl ShadowMappingPass {
                     base_array_layer: i as u32,
                     array_layer_count: Some(1),
                     usage: Some(usage),
+                    // swizzle: wgpu::TextureComponentSwizzle::default(),
                 })
                 .into()
         });
@@ -93,8 +94,8 @@ impl ShadowMappingPass {
         });
         let depth_bias_state = wgpu::DepthBiasState {
             constant: 1,
-            slope_scale: 0.025,
-            clamp: 1.0,
+            slope_scale: 5.0,
+            clamp: 0.0,
         };
         let indirect_command_buffer = display.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("forward pass command buffer"),
@@ -168,7 +169,8 @@ impl ShadowMappingPass {
         instance_buffer: &wgpu::Buffer,
     ) {
         if self.depth_bias_state != self.last_depth_bias_state {
-            Self::build_shadow_map_pipeline(display, self.depth_bias_state);
+            self.shadow_map_pipeline =
+                Self::build_shadow_map_pipeline(display, self.depth_bias_state);
             self.last_depth_bias_state = self.depth_bias_state;
         }
 
@@ -176,7 +178,7 @@ impl ShadowMappingPass {
         let command_buffers = lights_uniform.lights.iter().enumerate().map(|(i, light)| {
             self.view_proj_bind_groups[i].update(
                 display.queue(),
-                light.view_proj_uniforms(&lights_uniform.view_frustum),
+                light.view_proj_uniforms(&lights_uniform.camera_view_frustum),
             );
             state
                 .render_pass(

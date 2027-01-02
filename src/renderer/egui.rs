@@ -59,7 +59,7 @@ impl EguiRenderer {
         run_ui: impl FnMut(&'_ mut Ui),
     ) {
         let raw_input = self.state.take_egui_input(display.window());
-        let full_output = self.context.run_ui(raw_input, run_ui);
+        let mut full_output = self.context.run_ui(raw_input, run_ui);
 
         self.state
             .handle_platform_output(display.window(), full_output.platform_output);
@@ -67,9 +67,11 @@ impl EguiRenderer {
         let tris = self
             .context
             .tessellate(full_output.shapes, full_output.pixels_per_point);
-        for (id, image_delta) in &full_output.textures_delta.set {
-            self.renderer
-                .update_texture(display.device(), display.queue(), *id, &image_delta);
+        for (id, image_deltas) in &full_output.textures_delta.set {
+            for delta in image_deltas {
+                self.renderer
+                    .update_texture(display.device(), display.queue(), *id, delta);
+            }
         }
         let screen_descriptor = ScreenDescriptor {
             size_in_pixels: display.size_pixels().into(),
@@ -95,5 +97,18 @@ impl EguiRenderer {
         for x in &full_output.textures_delta.free {
             self.renderer.free_texture(x)
         }
+        full_output.textures_delta.clear()
+    }
+
+    pub fn register_native_texture(
+        &mut self,
+        display: &Display,
+        texture_view: &wgpu::TextureView,
+    ) -> egui::TextureId {
+        self.renderer.register_native_texture(
+            display.device(),
+            texture_view,
+            wgpu::FilterMode::Nearest,
+        )
     }
 }

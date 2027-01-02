@@ -78,6 +78,7 @@ struct State {
     scene: SceneType,
     renderer: Renderer,
     debug_show_light_volumes: bool,
+    debug_show_texture_name: String,
 }
 
 impl State {
@@ -205,6 +206,14 @@ impl AppState for State {
             .render_state
             .add_mesh_data(&cube::VERTICES, &cube::INDICES);
 
+        let renderer = Renderer::new(
+            ctx,
+            RenderOptions {
+                render_scale: RENDER_SCALE,
+                ..Default::default()
+            },
+        );
+
         Self {
             asset_manager,
             cube_mesh,
@@ -214,11 +223,13 @@ impl AppState for State {
             sprite_instances: vec![],
             default_font: RenderableFont::new(ctx),
             lights: vec![
-                // LightKind::Directional {
-                //     theta: -30.0,
-                //     phi: -135.0,
-                // }
-                // .into(),
+                // Light {
+                //     kind: LightKind::Directional {
+                //         theta: -30.0,
+                //         phi: -135.0,
+                //     },
+                //     color: (1.0, 1.0, 1.0, 0.1).into(),
+                // },
                 LightKind::Spot {
                     position: vec3(0.0, 5.0, 0.0),
                     direction: vec3(0.0, -8.0, 30.0),
@@ -226,6 +237,13 @@ impl AppState for State {
                     reach: 40.0,
                 }
                 .into(),
+                Light {
+                    kind: LightKind::Point {
+                        position: vec3(4.0, 5.0, 0.0),
+                        reach: 20.0,
+                    },
+                    color: Color::RED,
+                },
                 // Light {
                 //     color: Color::RED,
                 //     kind: LightKind::Spot {
@@ -251,14 +269,9 @@ impl AppState for State {
             cubes,
             camera,
             scene: SceneType::Model,
+            renderer,
             debug_show_light_volumes: false,
-            renderer: Renderer::new(
-                ctx,
-                RenderOptions {
-                    render_scale: RENDER_SCALE,
-                    ..Default::default()
-                },
-            ),
+            debug_show_texture_name: "".into(),
         }
     }
 
@@ -316,6 +329,7 @@ impl AppState for State {
                 texture: Some(self.crate_texture),
                 mesh: self.cube_mesh.clone(),
                 transform: Transform3D {
+                    // position: vec3(0.0, 1.0, 0.0) + 2.0 * self.lights[0].kind.position(),
                     rotation: Quat::from_axis_angle(Vec3::Y, ctx.frame_timing.time() / 10.0),
                     ..Default::default()
                 }
@@ -431,7 +445,7 @@ impl AppState for State {
 
         self.proj_matrix_bind_group
             .update(ctx.display.queue(), display_view.orthographic_projection());
-        // Draw offscreen buffer, overlay with 2d elements
+        // Draw 2d elements
         let mut enc = ctx
             .render_state
             .render_pass(
@@ -477,18 +491,6 @@ impl AppState for State {
                     //         ..Default::default()
                     //     },
                     //     TextDisplayOptions::default(),
-                    // );
-
-                    // r.draw_quad(
-                    //     self.renderer.shadow_mapping_pass.shadow_map_debug_textures[0].bind_group(),
-                    //     // occlusion_map.as_ref(),
-                    //     Transform2D {
-                    //         position: vec2(ctx.display.size_pixels().x as f32 - 266.0, 10.0),
-                    //         scale: glam::Vec2::splat(256.0),
-                    //         ..Default::default()
-                    //     },
-                    //     Color::WHITE,
-                    //     Rect::new(0.0, 0.0, 1.0, 1.0),
                     // );
                 },
             )
@@ -588,6 +590,18 @@ impl AppState for State {
                             //         });
                             //     }
                             // }
+                        });
+                    egui::Window::new("Texture Viewer")
+                        .vscroll(true)
+                        .default_open(true)
+                        .max_width(800.0)
+                        .max_height(ctx.display.size_pixels().y as f32)
+                        .default_width(400.0)
+                        .resizable(true)
+                        .anchor(egui::Align2::RIGHT_BOTTOM, [0.0, 0.0])
+                        .show(&ui, |ui| {
+                            ui.take_available_width();
+                            self.renderer.debug_texture_viewer(ui);
                         });
                 },
             );

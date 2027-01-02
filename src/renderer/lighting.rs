@@ -15,6 +15,10 @@ pub enum LightKind {
         fov_degrees: f32,
         reach: f32,
     },
+    Point {
+        position: Vec3,
+        reach: f32,
+    },
 }
 
 impl LightKind {
@@ -29,6 +33,7 @@ impl LightKind {
                     .normalize()
             }
             LightKind::Spot { position, .. } => *position,
+            LightKind::Point { position, .. } => *position,
         }
     }
 
@@ -48,6 +53,7 @@ impl LightKind {
                 }
                 Mat4::look_to_rh(pos, *direction, up)
             }
+            LightKind::Point { .. } => Mat4::IDENTITY,
         }
     }
 
@@ -64,9 +70,8 @@ impl LightKind {
     }
 }
 
-#[repr(C, align(16))]
-#[derive(Copy, Clone, bytemuck::Zeroable, bytemuck::Pod)]
 #[shader_uniform_data]
+#[derive(Copy, Clone, bytemuck::Zeroable, bytemuck::Pod)]
 pub struct LightRaw {
     pub direction: glam::f32::Vec3,
     pub kind: u32,
@@ -96,15 +101,15 @@ pub struct Light {
 
 impl Light {
     pub fn view_proj_uniforms(&self, view_frustum: &Frustum) -> ViewProjectionUniforms {
-        let camera_pos = self.kind.position();
-        let view = self.kind.view_matrix_from_position(camera_pos);
+        let light_pos = self.kind.position();
+        let view = self.kind.view_matrix_from_position(light_pos);
         let inverse_view = view.inverse();
 
         let projection = self.projection(&view, view_frustum);
         ViewProjectionUniforms {
             view,
             projection,
-            camera_pos,
+            camera_pos: light_pos,
             inverse_view,
             ..Default::default()
         }
@@ -126,17 +131,20 @@ impl Light {
                 let light_view_frustum = view_frustum.mul(*view);
                 let (bounds_min, bounds_max) = light_view_frustum.aabb();
                 Mat4::orthographic_rh(
-                    bounds_min.x,
-                    bounds_max.x,
-                    bounds_min.y,
-                    bounds_max.y,
-                    -bounds_max.z,
-                    -bounds_min.z,
+                    -50.0, 50.0, -50.0, 50.0, -50.0,
+                    50.0,
+                    // bounds_min.x,
+                    // bounds_max.x,
+                    // bounds_min.y,
+                    // bounds_max.y,
+                    // -bounds_max.z,
+                    // -bounds_min.z,
                 )
             }
             LightKind::Spot {
                 fov_degrees, reach, ..
             } => Mat4::perspective_rh(fov_degrees.to_radians(), 1.0, 0.1, reach),
+            LightKind::Point { .. } => Mat4::IDENTITY,
         }
     }
 
@@ -145,6 +153,7 @@ impl Light {
             LightKind::Directional { theta, phi } => {
                 ui.add(egui::Slider::new(theta, -180.0..=180.0).text("theta"));
                 ui.add(egui::Slider::new(phi, -180.0..=180.0).text("phi"));
+                ui.label(format!("{:?}", self.kind.position()));
             }
             LightKind::Spot {
                 position,
@@ -162,6 +171,14 @@ impl Light {
                 ui.add(egui::Slider::new(&mut direction.z, -100.0..=100.0).text("z"));
                 ui.add(egui::Slider::new(fov_degrees, 1.0..=180.0).text("fov"));
                 ui.add(egui::Slider::new(reach, 0.1..=180.0).text("reach"));
+            }
+            LightKind::Point { position, reach } => {
+                ui.label("Position: ");
+                ui.add(egui::Slider::new(&mut position.x, -100.0..=100.0).text("x"));
+                ui.add(egui::Slider::new(&mut position.y, -100.0..=100.0).text("y"));
+                ui.add(egui::Slider::new(&mut position.z, -100.0..=100.0).text("z"));
+                ui.label("Power: ");
+                ui.add(egui::Slider::new(reach, 0.0..=1000.0).text("reach"));
             }
         }
         let mut c = egui::Rgba::from_rgba_premultiplied(
@@ -226,6 +243,13 @@ impl Light {
                     ..Default::default()
                 }
             }
+            LightKind::Point { position, reach } => LightRaw {
+                kind: 2,
+                color: self.color.into(),
+                position,
+                reach,
+                ..Default::default()
+            },
         }
     }
 }
@@ -257,7 +281,7 @@ pub struct LightingUniformsRaw {
 #[shader_uniform_data(Raw=LightingUniformsRaw)]
 pub struct LightsUniform {
     pub lights: Vec<Light>,
-    pub view_frustum: Frustum,
+    pub camera_view_frustum: Frustum,
     pub shadow_bias_minimum: f32,
     pub shadow_bias_factor: f32,
     pub shadow_blur_half_kernel_size: i32,
@@ -270,9 +294,9 @@ impl Default for LightsUniform {
     fn default() -> Self {
         Self {
             lights: vec![],
-            view_frustum: Default::default(),
+            camera_view_frustum: Default::default(),
             shadow_bias_minimum: 0.00,
-            shadow_bias_factor: 0.00001,
+            shadow_bias_factor: 0.0,
             shadow_blur_half_kernel_size: 1,
             ambient_color: Color::from(Vec4::splat(0.08)),
             fog_density: 0.005,
@@ -286,7 +310,7 @@ impl From<LightsUniform> for LightingUniformsRaw {
         LightingUniformsRaw {
             items: std::array::from_fn(|i| {
                 if i < value.lights.len() {
-                    value.lights[i].to_raw(&value.view_frustum)
+                    value.lights[i].to_raw(&value.camera_view_frustum)
                 } else {
                     Default::default()
                 }

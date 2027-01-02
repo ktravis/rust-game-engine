@@ -58,8 +58,8 @@ struct VertexOutput {
     @location(2) world_space_normal: vec3<f32>,
     @location(3) tint_color: vec4<f32>,
     @location(4) world_pos: vec4<f32>,
-    @location(5) material: u32,
-    @location(6) texture: u32,
+    @location(5) @interpolate(flat) material: u32,
+    @location(6) @interpolate(flat) texture: u32,
 }
 
 @vertex
@@ -121,7 +121,7 @@ fn specular(shadeInfo: ShadeInfo) -> f32 {
 fn lightFragment(light: vec4<f32>, shadeInfo: ShadeInfo, attenuation: f32) -> vec3<f32> {
     let d = max(dot(shadeInfo.normal, shadeInfo.light_dir), 0);
     // let intensity = light.intensity * light.intensityFactor / 683.0; // convert from physical units
-    let intensity = light.a * 1000.0;
+    let intensity = light.a * 100.0;
     let radiance = light.rgb * attenuation * intensity;
     let diffuse = shadeInfo.surface_color * radiance * d;
     let specularFactor = specular(shadeInfo);
@@ -163,69 +163,82 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     for (var i = 0u; i < lighting_group_lights.count; i++) {
         var visibility = 1.0;
+        var attenuation = 1.0;
+        var occlusion = 0.0;
 
-        if lighting_group_lights.items[i].kind == 1 { // spot light
-            let light_to_fragment = in.world_pos.xyz - lighting_group_lights.items[i].position;
-            let light_dist_sqr = dot(light_to_fragment, light_to_fragment);
-            let spot_factor = dot(normalize(light_to_fragment), lighting_group_lights.items[i].direction);
-            let reach_sqr = pow(lighting_group_lights.items[i].reach, 2.0);
-            if spot_factor > lighting_group_lights.items[i].radius && light_dist_sqr < reach_sqr {
-                visibility = (1.0 - (1.0 - spot_factor) * 1.0 / (1.0 - lighting_group_lights.items[i].radius));
+        let light = lighting_group_lights.items[i];
+
+        if light.kind == 0 { // directional
+            shadeInfo.light_dir = -light.direction;
+        } else if light.kind == 1 { // spot light
+            // Direction of the light (from the fragment to the light)
+            let light_dir = light.position - in.world_pos.xyz;
+            let light_distance = length(light_dir);
+            let L = light_dir / light_distance;
+            shadeInfo.light_dir = L;
+
+            let light_to_fragment = -light_dir / light_distance;
+            let spot_factor = dot(light_to_fragment, light.direction);
+            if spot_factor > light.radius && light_distance < light.reach {
+                visibility = (1.0 - (1.0 - spot_factor) * 1.0 / (1.0 - light.radius));
             } else {
                 visibility = 0.0;
                 continue;
             }
+
+            // spot + point
+            attenuation = attenuate(light_distance, light.reach);
+        } else if light.kind == 2 {
+            // Direction of the light (from the fragment to the light)
+            let light_dir = light.position - in.world_pos.xyz;
+            let light_distance = length(light_dir);
+            let L = light_dir / light_distance;
+            shadeInfo.light_dir = L;
+
+            // spot + point
+            attenuation = attenuate(light_distance, light.reach);
         }
 
-        let light_pos = lighting_group_lights.items[i].position;
-        // Direction of the light (from the fragment to the light)
-        let light_dir = light_pos - in.world_pos.xyz;
-        let light_distance = length(light_dir);
-        let L = light_dir / light_distance;
-        shadeInfo.light_dir = L;
+        if light.kind != 2 {
+            // Cosine of the angle between the normal and the light direction,
+            // clamped above 0
+            //  - light is at the vertical of the triangle -> 1
+            //  - light is perpendicular to the triangle -> 0
+            //  - light is behind the triangle -> 0
+            let cos_theta = clamp(dot(world_space_normal, shadeInfo.light_dir), 0.0, 1.0);
+            var bias = lighting_group_lights.shadow_bias_factor * tan(acos(cos_theta));
+            bias = clamp(bias, lighting_group_lights.shadow_bias_minimum, 1.0);
 
-        // spot + point
-        let attenuation = attenuate(light_distance, lighting_group_lights.items[i].reach);
+            // The fragment position in coordinates relative to the light's perspective
+            let shadow_pos = light.view_proj * in.world_pos;
 
-        // Cosine of the angle between the normal and the light direction,
-        // clamped above 0
-        //  - light is at the vertical of the triangle -> 1
-        //  - light is perpendicular to the triangle -> 0
-        //  - light is behind the triangle -> 0
-        let cos_theta = clamp(dot(world_space_normal, L), 0.0, 1.0);
-        var bias = lighting_group_lights.shadow_bias_factor * tan(acos(cos_theta));
-        bias = clamp(bias, lighting_group_lights.shadow_bias_minimum, 1.0);
+            let flip_correction = vec2<f32>(0.5, -0.5);
+            let proj_correction = 1.0 / shadow_pos.w;
 
-        let shadow_pos = lighting_group_lights.items[i].view_proj * in.world_pos;
+            let shadow_map_coord = shadow_pos.xy * flip_correction * proj_correction + vec2<f32>(0.5, 0.5);
 
-        let flip_correction = vec2<f32>(0.5, -0.5);
-        let proj_correction = 1.0 / shadow_pos.w;
-
-        let shadow_map_coord = shadow_pos.xy * flip_correction * proj_correction + vec2<f32>(0.5, 0.5);
-        var occlusion = 0.0;
-
-        var weight = 0.0;
-        let half_n = lighting_group_lights.shadow_blur_half_kernel_size;
-        for (var x = -half_n; x <= half_n; x++) {
-            for (var y = -half_n; y <= half_n; y++) {
-                let blur_offset = vec2(f32(x), f32(y)) * shadowTexelSize;
-                let s = textureSampleCompare(
-                    lighting_group_shadow_maps_view,
-                    lighting_group_shadow_maps_sampler,
-                    shadow_map_coord.xy + blur_offset,
-                    i,
-                    shadow_pos.z / shadow_pos.w - bias,
-                );
-                occlusion += 1.0 - s;
-                weight += 1.0;
+            var weight = 0.0;
+            let half_n = lighting_group_lights.shadow_blur_half_kernel_size;
+            for (var x = -half_n; x <= half_n; x++) {
+                for (var y = -half_n; y <= half_n; y++) {
+                    let blur_offset = vec2(f32(x), f32(y)) * shadowTexelSize;
+                    let s = textureSampleCompare(
+                        lighting_group_shadow_maps_view,
+                        lighting_group_shadow_maps_sampler,
+                        shadow_map_coord.xy + blur_offset,
+                        i,
+                        shadow_pos.z / shadow_pos.w - bias,
+                    );
+                    occlusion += 1.0 - s;
+                    weight += 1.0;
+                }
             }
+            occlusion /= weight;
         }
-        occlusion /= weight;
 
         visibility = clamp(visibility - occlusion, 0.0, 1.0);
 
-        let light_color = lighting_group_lights.items[i].color;
-        radiance += lightFragment(light_color, shadeInfo, visibility * attenuation * (1.0 - occlusion));
+        radiance += lightFragment(light.color, shadeInfo, visibility * attenuation * (1.0 - occlusion));
     }
 
     let eyeCoords = in.view_pos.xyz;

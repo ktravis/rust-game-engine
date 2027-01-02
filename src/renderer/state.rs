@@ -806,7 +806,7 @@ fn create_wireframe_pipeline(display: &Display) -> Pipeline<ModelVertexData> {
             entry_point: Some("vs_main"),
             buffers: &vertex_buffer_layouts
                 .iter()
-                .map(|b| b.to_wgpu())
+                .map(|b| Some(b.to_wgpu()))
                 .collect::<Vec<_>>(),
             compilation_options: Default::default(),
         },

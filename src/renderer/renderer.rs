@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use glam::{vec3, Mat4, Vec3};
+use itertools::Itertools;
 
 use crate::{
     app::Context,
@@ -57,6 +60,9 @@ pub struct Renderer {
     hdr_screen_buffer: BoundTexture,
     instance_storage: InstanceStorage,
     env_map: BindGroup<EnvironmentMapGroup>,
+
+    egui_debug_textures: HashMap<String, (egui::TextureId, Point<u32>)>,
+    debug_show_texture_name: String,
 }
 
 impl Renderer {
@@ -117,6 +123,32 @@ impl Renderer {
         ctx.render_state.upload_textures(&ctx.display);
         ctx.render_state.upload_meshes(&ctx.display);
 
+        let mut egui_debug_textures = HashMap::new();
+        egui_debug_textures.insert(
+            "ssao".into(),
+            (
+                ctx.egui.register_native_texture(
+                    &ctx.display,
+                    &occlusion_pass.output_texture.resource.view,
+                ),
+                occlusion_pass.output_texture.resource.size_pixels(),
+            ),
+        );
+        shadow_mapping_pass
+            .shadow_map_debug_textures
+            .iter()
+            .enumerate()
+            .for_each(|(i, t)| {
+                egui_debug_textures.insert(
+                    format!("shadow map {i}"),
+                    (
+                        ctx.egui
+                            .register_native_texture(&ctx.display, &t.resource.view),
+                        t.resource.size_pixels(),
+                    ),
+                );
+            });
+
         Renderer {
             fb_size,
             opts,
@@ -128,6 +160,8 @@ impl Renderer {
             hdr_screen_buffer,
             instance_storage,
             env_map,
+            egui_debug_textures,
+            debug_show_texture_name: "".into(),
         }
     }
 
@@ -173,7 +207,6 @@ impl Renderer {
             self.fb_size,
             self.forward_pass.depth_buffer(),
         );
-        println!("RELOADED");
     }
 
     pub fn render_scene<T: ControlSet>(
@@ -231,7 +264,7 @@ impl Renderer {
             .lights
             .update_with(ctx.display.queue(), |u| {
                 u.lights = scene.lights.clone();
-                u.view_frustum = view_projection.frustum();
+                u.camera_view_frustum = view_projection.frustum();
             });
 
         self.shadow_mapping_pass.run(
@@ -293,5 +326,40 @@ impl Renderer {
             self.occlusion_pass.debug_ui(ui);
         }
         self.forward_pass.lighting_group.debug_ui(ui);
+        ui.separator();
+        ui.label("Depth Bias State");
+        ui.label("Constant");
+        ui.add(egui::Slider::new(
+            &mut self.shadow_mapping_pass.depth_bias_state.constant,
+            0..=25,
+        ));
+        ui.label("Slope Scale");
+        ui.add(egui::Slider::new(
+            &mut self.shadow_mapping_pass.depth_bias_state.slope_scale,
+            0.0..=12.0,
+        ));
+        ui.label("Clamp");
+        ui.add(egui::Slider::new(
+            &mut self.shadow_mapping_pass.depth_bias_state.clamp,
+            0.0..=2.0,
+        ));
+    }
+    pub fn debug_texture_viewer(&mut self, ui: &mut egui::Ui) {
+        egui::ComboBox::from_label("Texture")
+            .selected_text(self.debug_show_texture_name.clone())
+            .show_ui(ui, |ui| {
+                self.egui_debug_textures.keys().sorted().for_each(|k| {
+                    ui.selectable_value(&mut self.debug_show_texture_name, k.clone(), k);
+                })
+            });
+        if let Some((t, size)) = self.egui_debug_textures.get(&self.debug_show_texture_name) {
+            let w = ui.available_width();
+            ui.add(egui::Image::new(egui::load::SizedTexture::new(*t, {
+                let v = size.as_vec2();
+                let r = v.x / w;
+                let v = v / r;
+                (v.x, v.y)
+            })));
+        }
     }
 }

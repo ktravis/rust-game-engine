@@ -102,6 +102,7 @@ impl Display {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -133,6 +134,7 @@ impl Display {
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 trace: wgpu::Trace::Off,
+                // default_queue: Default::default(),
             })
             .await
             .unwrap();
@@ -153,6 +155,7 @@ impl Display {
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
         let depth_texture = TextureBuilder::depth()
@@ -246,7 +249,10 @@ impl Display {
         TextureBuilder::DEFAULT_DEPTH_FORMAT
     }
 
-    pub fn read_texture_data<'a>(&'a mut self, texture: &wgpu::Texture) -> MappedBufferView<'a> {
+    pub fn read_texture_data<'a>(
+        &'a mut self,
+        texture: &wgpu::Texture,
+    ) -> Result<MappedBufferView<'a>, wgpu::MapRangeError> {
         let dim = texture.size();
         let block_size = texture.format().block_copy_size(None).unwrap();
         let bytes_per_row = dim.width * block_size;
@@ -284,10 +290,10 @@ impl Display {
         if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
             panic!("device poll failed: {:?}", e);
         }
-        MappedBufferView {
+        Ok(MappedBufferView {
             _buffer: BufferUnmapper(buffer),
-            buffer_view: slice.get_mapped_range(),
-        }
+            buffer_view: slice.get_mapped_range()?,
+        })
     }
 
     pub fn load_texture_bytes(
@@ -310,8 +316,8 @@ pub struct DisplayView {
 }
 
 impl DisplayView {
-    pub(crate) fn present(self) {
-        self.output_texture.present()
+    pub(crate) fn present(self, queue: &wgpu::Queue) {
+        queue.present(self.output_texture)
     }
 
     // TODO: needed?

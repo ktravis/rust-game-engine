@@ -191,7 +191,7 @@ impl<A: AppState> ApplicationHandler for App<A> {
                 match ctx.display.view() {
                     Ok(display_view) => {
                         state.render(ctx, &display_view);
-                        display_view.present();
+                        display_view.present(ctx.display.queue());
                     }
                     Err(e) => match e.inner() {
                         wgpu::CurrentSurfaceTexture::Success(_)
